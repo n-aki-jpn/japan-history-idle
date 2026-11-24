@@ -1,0 +1,393 @@
+:root {
+  --target-size: 24px;
+  --hud-bg: rgba(24, 34, 46, 0.78);
+  --hud-border: rgba(255, 255, 255, 0.28);
+  --accent-gold: #ffd15c;
+  --accent-green: #58d68d;
+  --text-main: #ffffff;
+  --text-sub: #d6e6f2;
+  --font-ui: 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', system-ui, -apple-system, sans-serif;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background-color: #2aa3cf;
+  font-family: var(--font-ui);
+  color: var(--text-main);
+  overscroll-behavior: none;
+  overflow-wrap: break-word;
+}
+
+#game-root {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  touch-action: none;
+}
+
+#game-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+/* 画面のどこを押しても遅延ゼロで反応するフルスクリーン入力面 */
+#touch-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  touch-action: none;
+  cursor: grab;
+}
+
+#touch-layer:active {
+  cursor: grabbing;
+}
+
+/* HUD オーバーレイ全体 */
+#hud {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-top: max(10px, env(safe-area-inset-top, 0px));
+  padding-bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  padding-left: max(10px, env(safe-area-inset-left, 0px));
+  padding-right: max(10px, env(safe-area-inset-right, 0px));
+}
+
+/* 上部HUDバー（390px幅でも窮屈にならないコンパクト3カラム） */
+#hud-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.18fr);
+  gap: 6px;
+  align-items: stretch;
+}
+
+.hud-pill,
+.hud-era-card {
+  background: var(--hud-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1.5px solid var(--hud-border);
+  border-radius: 14px;
+  padding: 6px 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+  /* Individual transform base identities */
+  translate: 0px 0px;
+  scale: 1;
+  transition: scale 0.14s cubic-bezier(0.22, 1.4, 0.36, 1), border-color 0.2s ease;
+}
+
+.hud-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.hud-pill.pop {
+  scale: 1.09;
+  border-color: var(--accent-gold);
+}
+
+.hud-pill.is-full {
+  border-color: var(--accent-gold);
+  background: rgba(58, 44, 16, 0.85);
+}
+
+.hud-icon {
+  font-size: 1.25rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.hud-stat-group {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.hud-label {
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: var(--text-sub);
+  line-height: 1.1;
+}
+
+.hud-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  margin-top: 1px;
+}
+
+.hud-value {
+  font-size: 0.98rem;
+  font-weight: 900;
+  letter-spacing: 0.01em;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-unit {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--accent-gold);
+}
+
+.carry-max-badge {
+  font-size: 0.62rem;
+  font-weight: 900;
+  color: #1f1600;
+  background: var(--accent-gold);
+  border-radius: 6px;
+  padding: 1px 4px;
+  line-height: 1.1;
+}
+
+/* 右上：時代・進捗カード */
+.hud-era-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  min-inline-size: 0;
+}
+
+.era-header-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.era-badge {
+  background: var(--accent-green);
+  color: #0b2918;
+  font-size: 0.62rem;
+  font-weight: 900;
+  padding: 1px 5px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.era-name {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.era-progress-track {
+  width: 100%;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.era-progress-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #58d68d, #ffd15c);
+  border-radius: 999px;
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.era-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.6rem;
+  font-weight: 700;
+  color: var(--text-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 解放時1行豆知識トースト（上部HUD直下に固定し中央の浮島を隠さない） */
+.trivia-toast {
+  align-self: center;
+  margin-top: 8px;
+  margin-bottom: auto;
+  max-width: min(94%, 368px);
+  background: rgba(20, 32, 24, 0.9);
+  border: 1.5px solid var(--accent-gold);
+  border-radius: 14px;
+  padding: 8px 12px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.38;
+  translate: 0px 0px;
+  scale: 1;
+  animation: toast-in 0.28s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+.trivia-toast[hidden] {
+  display: none;
+}
+
+.trivia-badge {
+  background: var(--accent-gold);
+  color: #2b1d00;
+  font-size: 0.64rem;
+  font-weight: 900;
+  padding: 2px 6px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    translate: 0px -10px;
+    scale: 0.94;
+  }
+
+  to {
+    opacity: 1;
+    translate: 0px 0px;
+    scale: 1;
+  }
+}
+
+/* 下部HUD */
+#hud-bottom {
+  position: relative;
+  min-block-size: 132px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+}
+
+/* 仮想ジョイスティック：非操作時は中央下ガイド、操作時は任意座標に即座に移動 */
+#joystick-container {
+  position: fixed;
+  left: 50%;
+  bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+  translate: -50% 0px;
+  scale: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+#joystick-container.joystick-idle {
+  opacity: 0.72;
+}
+
+#joystick-container.joystick-active {
+  left: 0;
+  bottom: auto;
+  top: 0;
+  opacity: 0.96;
+}
+
+#joystick-ring {
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.28) 100%);
+  border: 2.5px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#joystick-knob {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 30%, #ffffff 0%, #dceeff 70%, #b5d6f6 100%);
+  border: 2px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  translate: 0px 0px;
+  scale: 1;
+}
+
+#joystick-hint {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  background: rgba(15, 28, 40, 0.52);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+#joystick-container.joystick-active #joystick-hint {
+  display: none;
+}
+
+/* 右下 Quest 目標カード（390px幅で中央ジョイスティックガイドと干渉しない幅設計） */
+.quest-card {
+  pointer-events: auto;
+  min-block-size: var(--target-size);
+  min-inline-size: var(--target-size);
+  max-width: 126px;
+  background: rgba(24, 34, 46, 0.84);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1.5px solid rgba(255, 209, 92, 0.65);
+  border-radius: 13px;
+  padding: 6px 8px;
+  color: #ffffff;
+  font-family: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.26);
+  translate: 0px 0px;
+  scale: 1;
+  transition: scale 0.14s ease;
+}
+
+.quest-card:active {
+  scale: 0.95;
+}
+
+.quest-badge {
+  font-size: 0.62rem;
+  font-weight: 900;
+  color: var(--accent-gold);
+}
+
+.quest-text {
+  font-size: 0.66rem;
+  font-weight: 700;
+  line-height: 1.26;
+  color: #ffffff;
+}

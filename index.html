@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#36a8d4" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌾</text></svg>"
+    />
+    <title>日本史オートメーション</title>
+  </head>
+  <body>
+    <div id="game-root">
+      <!-- 2.5D アイソメトリック WebGL キャンバス -->
+      <canvas id="game-canvas" aria-label="日本史オートメーション ゲーム画面"></canvas>
+
+      <!-- 画面全域で即座に反応するタッチ・ポインター入力レイヤー -->
+      <div id="touch-layer"></div>
+
+      <!-- セーフエリア対応 9:16 HUD オーバーレイ -->
+      <div id="hud" role="region" aria-label="ゲームステータス">
+        <!-- 上部HUD -->
+        <header id="hud-top">
+          <div class="hud-pill hud-currency" id="currency-pill" title="所持通貨">
+            <span class="hud-icon" id="currency-icon" aria-hidden="true">🌾</span>
+            <div class="hud-stat-group">
+              <span class="hud-label" id="currency-label">お米</span>
+              <div class="hud-value-row">
+                <span class="hud-value" id="currency-value">0</span>
+                <span class="hud-unit" id="currency-unit">俵</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-pill hud-carry" id="carry-pill" title="運搬中の資源">
+            <span class="hud-icon" id="carry-icon" aria-hidden="true">🌿</span>
+            <div class="hud-stat-group">
+              <span class="hud-label">背中</span>
+              <div class="hud-value-row">
+                <span class="hud-value" id="carry-value">0/10</span>
+                <span class="carry-max-badge" id="carry-max-badge" hidden>MAX!</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-era-card" id="era-card">
+            <div class="era-header-row">
+              <span class="era-badge" id="era-level">LV.1</span>
+              <span class="era-name" id="era-name">縄文・弥生</span>
+            </div>
+            <div class="era-progress-track" aria-label="時代開拓進捗">
+              <div class="era-progress-fill" id="era-progress-fill"></div>
+            </div>
+            <div class="era-progress-meta">
+              <span>開拓率</span>
+              <span id="era-progress-text">0%</span>
+            </div>
+          </div>
+        </header>
+
+        <!-- 解放時1行豆知識トースト（操作を止めない非ブロッキング通知） -->
+        <div id="trivia-toast" class="trivia-toast" role="status" aria-live="polite" hidden>
+          <span class="trivia-badge">歴史メモ</span>
+          <span id="trivia-toast-text"></span>
+        </div>
+
+        <!-- 下部HUD -->
+        <footer id="hud-bottom">
+          <!-- 半透明の仮想ジョイスティック（非操作時は下部中央ガイド、操作時はタッチ位置に追従） -->
+          <div id="joystick-container" class="joystick-idle" aria-hidden="true">
+            <div id="joystick-ring">
+              <div id="joystick-knob"></div>
+            </div>
+            <div id="joystick-hint">ドラッグで移動</div>
+          </div>
+
+          <!-- 右下：現在の目標・Questカード -->
+          <button type="button" id="quest-button" class="quest-card" aria-label="現在の目標">
+            <span class="quest-badge">📜 目標</span>
+            <span class="quest-text" id="quest-text">水田の稲を刈って倉庫へ運ぼう</span>
+          </button>
+        </footer>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
+
