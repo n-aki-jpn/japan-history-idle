@@ -66,10 +66,10 @@ export class IsoCameraController {
   /** 時代基準ズームと解放済み領地の広がりから目標自動ズームアウト値を更新 */
   public updateTerritoryScale(eraBaseZoom: number, unlockedPlotCount: number, maxGridDist: number): void {
     this.eraBaseZoom = eraBaseZoom;
-    // タイルが増え、外周へ広がるほど滑らかに引きの視点になる
-    const countPenalty = unlockedPlotCount * 0.032;
-    const radiusPenalty = Math.max(0, maxGridDist - 1.4) * 0.085;
-    this.territoryZoomFactor = THREE.MathUtils.clamp(1.0 - countPenalty - radiusPenalty, 0.58, 1.0);
+    // タイルが増え、外周へ広がるほど滑らかに引きの視点になる（時代基準ズームと併用）
+    const countPenalty = unlockedPlotCount * 0.022;
+    const radiusPenalty = Math.max(0, maxGridDist - 1.4) * 0.06;
+    this.territoryZoomFactor = THREE.MathUtils.clamp(1.0 - countPenalty - radiusPenalty, 0.62, 1.0);
   }
 
   /** ユーザーによるピンチ／ホイール補助ズーム倍率変更 */

@@ -259,6 +259,11 @@ export class VirtualJoystick {
     return this.output;
   }
 
+  /** モーダル表示時などに入力状態を強制リセット */
+  public reset(): void {
+    this.resetAll();
+  }
+
   public dispose(): void {
     this.touchLayer.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);

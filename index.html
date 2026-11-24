@@ -24,6 +24,9 @@
       <!-- 画面全域で即座に反応するタッチ・ポインター入力レイヤー -->
       <div id="touch-layer"></div>
 
+      <!-- 時代進化の光のフラッシュ -->
+      <div id="era-flash" aria-hidden="true"></div>
+
       <!-- セーフエリア対応 9:16 HUD オーバーレイ -->
       <div id="hud" role="region" aria-label="ゲームステータス">
         <!-- 上部HUD -->
@@ -65,6 +68,12 @@
           </div>
         </header>
 
+        <!-- 偉人バフ表示＆AI自動経営トグル -->
+        <div id="hud-subtop">
+          <div id="buff-badges" aria-label="発動中の偉人バフ"></div>
+          <button type="button" id="ai-auto-btn" class="ai-auto-btn" hidden>🤖 AI自動経営: OFF</button>
+        </div>
+
         <!-- 解放時1行豆知識トースト（操作を止めない非ブロッキング通知） -->
         <div id="trivia-toast" class="trivia-toast" role="status" aria-live="polite" hidden>
           <span class="trivia-badge">歴史メモ</span>
@@ -73,6 +82,13 @@
 
         <!-- 下部HUD -->
         <footer id="hud-bottom">
+          <!-- 左下：アップグレード -->
+          <button type="button" id="upgrade-button" class="side-card upgrade-card" aria-label="アップグレード">
+            <span class="side-badge">⬆️ 強化</span>
+            <span class="side-text" id="upgrade-hint">施設と自動化を強化</span>
+            <span class="upgrade-dot" id="upgrade-dot" hidden>0</span>
+          </button>
+
           <!-- 半透明の仮想ジョイスティック（非操作時は下部中央ガイド、操作時はタッチ位置に追従） -->
           <div id="joystick-container" class="joystick-idle" aria-hidden="true">
             <div id="joystick-ring">
@@ -82,15 +98,29 @@
           </div>
 
           <!-- 右下：現在の目標・Questカード -->
-          <button type="button" id="quest-button" class="quest-card" aria-label="現在の目標">
-            <span class="quest-badge">📜 目標</span>
-            <span class="quest-text" id="quest-text">水田の稲を刈って倉庫へ運ぼう</span>
+          <button type="button" id="quest-button" class="side-card quest-card" aria-label="現在の目標">
+            <span class="side-badge">📜 目標</span>
+            <span class="side-text" id="quest-text">水田の稲を刈って倉庫へ運ぼう</span>
           </button>
         </footer>
+
+        <!-- 時代進化ボタン（開拓率70%以上で出現） -->
+        <button type="button" id="evolve-era-btn" class="evolve-btn" hidden>⚡ 次の時代へ進む！</button>
       </div>
+
+      <!-- アップグレード・自動化強化モーダル（ネイティブ dialog：開いている間は背面の操作が無効化される） -->
+      <dialog id="upgrade-modal" class="upgrade-modal" aria-labelledby="upgrade-title">
+        <div class="upgrade-sheet">
+          <div class="upgrade-header">
+            <h2 id="upgrade-title">⚡ アップグレード・自動化強化</h2>
+            <button type="button" id="upgrade-close" class="upgrade-close" aria-label="閉じる">✕</button>
+          </div>
+          <div class="upgrade-currency" id="upgrade-currency">所持：0</div>
+          <div class="upgrade-list" id="upgrade-list"></div>
+        </div>
+      </dialog>
     </div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
-

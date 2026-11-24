@@ -25,7 +25,7 @@ export class ToonMaterialPalette {
 
   /** 指定カラーの MeshToonMaterial をキャッシュ付きで取得 */
   public toon(key: string, hexColor: number | string, emissiveHex?: number | string, emissiveIntensity = 0): THREE.MeshToonMaterial {
-    const cacheKey = `toon_${key}`;
+    const cacheKey = `toon_${key}_${String(hexColor)}_${String(emissiveHex ?? '')}_${emissiveIntensity}`;
     const existing = this.materials.get(cacheKey);
     if (existing instanceof THREE.MeshToonMaterial) {
       return existing;
@@ -46,7 +46,7 @@ export class ToonMaterialPalette {
     key: string,
     params: THREE.MeshBasicMaterialParameters
   ): THREE.MeshBasicMaterial {
-    const cacheKey = `basic_${key}`;
+    const cacheKey = `basic_${key}_${String(params.color ?? '')}_${String(params.opacity ?? 1)}`;
     const existing = this.materials.get(cacheKey);
     if (existing instanceof THREE.MeshBasicMaterial) {
       return existing;

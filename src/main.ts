@@ -3,26 +3,46 @@ import * as THREE from 'three';
 import { IsoCameraController } from './core/IsoCamera';
 import { JuiceSystem } from './core/JuiceSystem';
 import { ToonMaterialPalette } from './core/ToonMaterials';
-import { JOMON_ERA_CONFIG, TILE_SIZE } from './data/eras';
+import { ALL_ERAS, TILE_SIZE } from './data/eras';
 import { PlayerController } from './entities/Player';
 import { VirtualJoystick } from './input/VirtualJoystick';
-import { HudController } from './ui/HudController';
+import { HudController, type UpgradeRowData } from './ui/HudController';
+import type { EraConfig } from './types/game';
+import {
+  AutomationSystem,
+  facilityLevelMult,
+  managerEffectiveMult,
+  type ManagerBadge,
+} from './world/AutomationSystem';
 import { CurrencySystem } from './world/CurrencySystem';
-import { IslandWorld } from './world/IslandWorld';
+import { IslandWorld, type ExpansionPadRuntime } from './world/IslandWorld';
 
 interface GameDebugBridge {
   getSnapshot: () => {
+    eraId: string;
+    eraIndex: number;
+    eraName: string;
     currency: number;
     carryCount: number;
     maxCarry: number;
     towerCount: number;
     unlockedPlotCount: number;
     totalPlots: number;
+    eraProgress: number;
     cameraZoom: number;
-    playerX: number;
-    playerZ: number;
+    activeWorkerCount: number;
+    activeDroneCount: number;
+    activeVehicleCount: number;
+    activeManagers: ManagerBadge[];
+    aiAutoAvailable: boolean;
+    aiAutoEnabled: boolean;
+    memoryGeometries: number;
+    memoryTextures: number;
     visiblePads: { id: string; name: string; worldX: number; worldZ: number; remainingCost: number }[];
   };
+  addCurrency: (amount: number) => void;
+  switchEra: (eraIndex: number) => void;
+  unlockPlot: (plotId?: string) => string | null;
 }
 
 declare global {
@@ -31,32 +51,43 @@ declare global {
   }
 }
 
+const MAX_PLAYER_UPGRADE_LEVEL = 8;
+
 class JapanHistoryAutomationGame {
   private readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
 
-  private readonly palette = new ToonMaterialPalette();
   private readonly isoCamera: IsoCameraController;
   private readonly juice = new JuiceSystem();
-  private readonly hud = new HudController();
+  private readonly hud: HudController;
   private readonly joystick: VirtualJoystick;
 
-  private readonly player: PlayerController;
-  private readonly world: IslandWorld;
-  private readonly currencySystem: CurrencySystem;
+  private currentEraIndex = 0;
+  private palette: ToonMaterialPalette;
+  private player: PlayerController;
+  private world: IslandWorld;
+  private currencySystem: CurrencySystem;
+  private automation: AutomationSystem;
 
   private currency = 0;
+  private carryLevel = 1;
+  private speedLevel = 1;
+  private aiAutoEnabled = false;
+
   private deliverCooldown = 0;
   private magnetCooldown = 0;
   private investCooldown = 0;
-  private passiveIncomeAccumulator = 0;
+  private aiCollectCooldown = 0;
+  private aiSpendCooldown = 0;
 
   private lastFrameTime = performance.now();
   private elapsedSec = 0;
 
-  // ゼロGC用一時ベクトル
+  // ゼロGC用一時オブジェクト
   private readonly tempVecA = new THREE.Vector3();
+  private readonly managerBadgesScratch: ManagerBadge[] = [];
+  private readonly upgradeRowsScratch: UpgradeRowData[] = [];
 
   constructor() {
     const canvasEl = document.getElementById('game-canvas');
@@ -65,7 +96,6 @@ class JapanHistoryAutomationGame {
     }
     this.canvas = canvasEl;
 
-    // モバイル60fps最優先のWebGLRenderer構成
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
@@ -77,10 +107,6 @@ class JapanHistoryAutomationGame {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    // 明るく爽やかな青空・海背景色
-    this.scene.background = new THREE.Color(0x36a8d4);
-
-    // 太陽光＆空の環境光
     const hemiLight = new THREE.HemisphereLight(0xfffbe8, 0x3b8ea5, 0.95);
     this.scene.add(hemiLight);
 
@@ -90,7 +116,7 @@ class JapanHistoryAutomationGame {
     sunLight.shadow.mapSize.set(1024, 1024);
     sunLight.shadow.camera.near = 2;
     sunLight.shadow.camera.far = 55;
-    const shadowBound = 14;
+    const shadowBound = 16;
     sunLight.shadow.camera.left = -shadowBound;
     sunLight.shadow.camera.right = shadowBound;
     sunLight.shadow.camera.top = shadowBound;
@@ -101,25 +127,47 @@ class JapanHistoryAutomationGame {
     this.isoCamera = new IsoCameraController(window.innerWidth / Math.max(1, window.innerHeight));
     this.isoCamera.resize(window.innerWidth, window.innerHeight);
 
-    // プレイヤー・縄文浮島・通貨タワーの初期化
-    this.player = new PlayerController(this.palette);
-    this.scene.add(this.player.group);
-    this.scene.add(this.player.cargoInstancedMesh);
+    this.hud = new HudController({
+      onOpenUpgrade: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.joystick.reset();
+        const key = this.buildUpgradeRows(this.upgradeRowsScratch);
+        this.hud.openUpgradeModal(this.upgradeRowsScratch, key, this.currency);
+      },
+      onCloseUpgrade: () => {
+        this.joystick.reset();
+      },
+      onPurchaseUpgrade: (id) => {
+        this.handlePurchaseUpgrade(id);
+      },
+      onToggleAiAuto: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('medium');
+        this.aiAutoEnabled = !this.aiAutoEnabled;
+        this.hud.showTriviaToast(
+          this.aiAutoEnabled
+            ? '🤖 AI自動経営モード ON！自動で資金回収＆設備投資を行います'
+            : '🤖 AI自動経営モードを OFF にしました'
+        );
+      },
+      onEvolveEra: () => {
+        this.juice.unlockAudio();
+        const nextIdx = this.currentEraIndex + 1;
+        if (nextIdx < ALL_ERAS.length) {
+          this.switchEra(nextIdx);
+        }
+      },
+      onQuestTap: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.hud.showTriviaToast(this.computeQuestMessage());
+      },
+    });
 
-    this.world = new IslandWorld(JOMON_ERA_CONFIG, this.palette);
-    this.scene.add(this.world.rootGroup);
-
-    // 通貨タワーは (1, 1) タイル上に配置
-    this.currencySystem = new CurrencySystem(this.palette, TILE_SIZE * 1, TILE_SIZE * 1);
-    this.scene.add(this.currencySystem.group);
-
-    this.hud.applyEraTheme(JOMON_ERA_CONFIG);
-
-    // 仮想ジョイスティック＆ピンチズーム初期化
     const touchLayer = document.getElementById('touch-layer')!;
     const joyContainer = document.getElementById('joystick-container')!;
     const joyKnob = document.getElementById('joystick-knob')!;
-
     this.joystick = new VirtualJoystick({
       touchLayer,
       containerEl: joyContainer,
@@ -128,19 +176,90 @@ class JapanHistoryAutomationGame {
       onPinchZoom: (scaleFactor) => this.isoCamera.applyUserZoomDelta(scaleFactor),
     });
 
-    // 右下Questボタンタップ時に次の目標ヒントをトースト表示
-    const questBtn = document.getElementById('quest-button');
-    questBtn?.addEventListener('click', () => {
-      this.juice.unlockAudio();
-      this.juice.haptic('light');
-      this.hud.showTriviaToast(this.computeQuestMessage());
-    });
+    // 初期時代のワールド構築
+    const era = this.getCurrentEra();
+    this.palette = new ToonMaterialPalette();
+    this.scene.background = new THREE.Color(era.skyColor);
+
+    this.player = new PlayerController(this.palette, era);
+    this.player.setUpgradeLevels(this.carryLevel, this.speedLevel);
+    this.world = new IslandWorld(era, this.palette);
+    this.currencySystem = new CurrencySystem(this.palette, era, TILE_SIZE * 1, TILE_SIZE * 1);
+    this.automation = new AutomationSystem(era, this.palette, this.world, this.currencySystem);
+
+    this.scene.add(
+      this.player.group,
+      this.player.cargoInstancedMesh,
+      this.world.rootGroup,
+      this.currencySystem.group,
+      this.automation.group
+    );
+    this.hud.applyEraTheme(era);
 
     window.addEventListener('resize', this.handleResize);
     this.syncCameraTerritoryZoom();
     this.exposeDebugBridge();
 
     requestAnimationFrame(this.loop);
+  }
+
+  private getCurrentEra(): EraConfig {
+    return ALL_ERAS[this.currentEraIndex] ?? ALL_ERAS[0]!;
+  }
+
+  /**
+   * 時代進化：旧時代のメッシュ・マテリアル・テクスチャを100% dispose() して
+   * 新時代の建物・地形・通貨・衣装へ完全刷新する（旧新を混ぜない）
+   */
+  public switchEra(nextIndex: number): void {
+    const targetEra = ALL_ERAS[nextIndex];
+    if (!targetEra) return;
+
+    this.hud.closeUpgradeModal();
+    this.joystick.reset();
+
+    // 旧時代シーンオブジェクトの取り外しと完全破棄
+    this.scene.remove(
+      this.player.group,
+      this.player.cargoInstancedMesh,
+      this.world.rootGroup,
+      this.currencySystem.group,
+      this.automation.group
+    );
+    this.automation.dispose();
+    this.world.dispose();
+    this.currencySystem.dispose();
+    this.player.dispose();
+    this.palette.dispose();
+
+    // 新時代構築
+    this.currentEraIndex = nextIndex;
+    this.currency = 0;
+    this.aiAutoEnabled = false;
+
+    this.palette = new ToonMaterialPalette();
+    this.scene.background = new THREE.Color(targetEra.skyColor);
+
+    this.player = new PlayerController(this.palette, targetEra);
+    this.player.setUpgradeLevels(this.carryLevel, this.speedLevel);
+    this.world = new IslandWorld(targetEra, this.palette);
+    this.currencySystem = new CurrencySystem(this.palette, targetEra, TILE_SIZE * 1, TILE_SIZE * 1);
+    this.automation = new AutomationSystem(targetEra, this.palette, this.world, this.currencySystem);
+
+    this.scene.add(
+      this.player.group,
+      this.player.cargoInstancedMesh,
+      this.world.rootGroup,
+      this.currencySystem.group,
+      this.automation.group
+    );
+
+    this.hud.applyEraTheme(targetEra);
+    this.hud.playEraFlash();
+    this.juice.playPlotUnlock();
+    this.isoCamera.triggerShake(0.24, 0.3);
+    this.syncCameraTerritoryZoom();
+    this.hud.showTriviaToast(`✨ ${targetEra.name}へ突入！街並み・衣装・自動化が一新されました！`);
   }
 
   private readonly handleResize = (): void => {
@@ -163,8 +282,13 @@ class JapanHistoryAutomationGame {
   };
 
   private updateGameplay(dt: number): void {
-    // 1. ジョイスティック入力とプレイヤー移動＋背中スタック慣性計算
-    const input = this.joystick.getVector();
+    const era = this.getCurrentEra();
+
+    // 1. ジョイスティック入力（モーダル表示中は移動を止める）
+    const input = this.hud.isUpgradeModalOpen()
+      ? { worldX: 0, worldZ: 0, magnitude: 0, active: false }
+      : this.joystick.getVector();
+
     this.player.update(
       dt,
       input.worldX,
@@ -176,7 +300,7 @@ class JapanHistoryAutomationGame {
     const px = this.player.position.x;
     const pz = this.player.position.z;
 
-    // 2. 水田・果樹での自動収穫判定（熟した作物に近づくと背中に飛び乗る）
+    // 2. 収穫場での自動収穫（未予約またはプレイヤー優先で刈り取り）
     if (!this.player.isFull()) {
       for (let i = 0; i < this.world.crops.length; i++) {
         const crop = this.world.crops[i];
@@ -187,6 +311,7 @@ class JapanHistoryAutomationGame {
           if (this.player.isFull()) break;
 
           crop.growth = 0;
+          crop.reservedBy = -1;
           const cropVal = crop.currencyValue;
           this.player.pushCargo(cropVal);
           this.player.triggerHarvestSwing();
@@ -210,14 +335,14 @@ class JapanHistoryAutomationGame {
       }
     }
 
-    // 3. 高床倉庫（納品ゾーン）での連続納品 → 立体通貨タワーに米俵が積み上がる
+    // 3. 納品ハブでの連続納品（偉人バフを乗算して通貨タワーへ積載）
     this.deliverCooldown = Math.max(0, this.deliverCooldown - dt);
     const delivDx = px - this.world.deliveryZonePos.x;
     const delivDz = pz - this.world.deliveryZonePos.z;
     if (delivDx * delivDx + delivDz * delivDz <= 1.08 * 1.08 && this.deliverCooldown <= 0) {
       const val = this.player.popCargo();
       if (val !== null) {
-        this.deliverCooldown = 0.075;
+        this.deliverCooldown = 0.072;
         this.juice.playDeliver();
         this.player.getStackTopWorldPosition(this.tempVecA);
 
@@ -234,26 +359,27 @@ class JapanHistoryAutomationGame {
           duration: 0.22,
           onComplete: () => {
             this.world.triggerGranaryBounce();
-            this.currencySystem.addTowerBales(val);
+            const bales = this.automation.computeDeliveryBales(val);
+            if (bales > 0) this.currencySystem.addTowerBales(bales);
           },
         });
       }
     }
 
-    // 4. 立体通貨タワーからのマグネット連続回収（近づくと上から吸い込まれる＋ピッチ上昇SE）
+    // 4. 立体通貨タワーからのマグネット連続回収（残量に応じてバッチ吸収）
     this.magnetCooldown = Math.max(0, this.magnetCooldown - dt);
     const towerPos = this.currencySystem.getTowerPosition();
     const towerDistSq = (px - towerPos.x) ** 2 + (pz - towerPos.z) ** 2;
     if (
-      towerDistSq <= 1.62 * 1.62 &&
+      towerDistSq <= 1.65 * 1.65 &&
       this.currencySystem.getTowerCount() > 0 &&
       this.magnetCooldown <= 0
     ) {
-      // タワー残量が多いときは高速連射で一気に吸い込む
       const remaining = this.currencySystem.getTowerCount();
-      this.magnetCooldown = remaining > 18 ? 0.025 : 0.048;
-
-      if (this.currencySystem.popOneTowerBale(this.tempVecA)) {
+      this.magnetCooldown = remaining > 20 ? 0.028 : 0.048;
+      const batch = Math.max(1, Math.ceil(remaining / 16));
+      const popped = this.currencySystem.popTowerBales(batch, this.tempVecA);
+      if (popped > 0) {
         this.currencySystem.spawnFlyingItem({
           kind: 'bale',
           startX: this.tempVecA.x,
@@ -267,7 +393,7 @@ class JapanHistoryAutomationGame {
           arcHeight: 0.9,
           duration: 0.21,
           onComplete: () => {
-            this.currency += 1;
+            this.currency += popped;
             this.juice.playCurrencyCollect();
           },
         });
@@ -285,11 +411,10 @@ class JapanHistoryAutomationGame {
           Math.abs(px - pad.worldX) <= TILE_SIZE * 0.46 &&
           Math.abs(pz - pad.worldZ) <= TILE_SIZE * 0.46
         ) {
-          // 高額パッドでもテンポ良く吸い込まれるようチャンク量を自動調整
-          const chunk = pad.remainingCost > 25 && this.currency >= 2 ? 2 : 1;
+          const chunk = Math.max(1, Math.ceil(pad.remainingCost / 16));
           const spend = Math.min(chunk, this.currency, pad.remainingCost);
           this.currency -= spend;
-          this.investCooldown = 0.068;
+          this.investCooldown = 0.064;
 
           const progressRatio =
             1 - (pad.remainingCost - spend) / Math.max(1, pad.config.unlockCost);
@@ -306,13 +431,7 @@ class JapanHistoryAutomationGame {
             arcHeight: 1.45,
             duration: 0.23,
             onComplete: () => {
-              const unlockedNow = this.world.investIntoPad(pad, spend);
-              if (unlockedNow) {
-                this.juice.playPlotUnlock();
-                this.isoCamera.triggerShake(0.2, 0.26);
-                this.syncCameraTerritoryZoom();
-                this.hud.showTriviaToast(pad.config.triviaToast);
-              }
+              this.applyPadInvestment(pad, spend);
             },
           });
           break;
@@ -320,78 +439,320 @@ class JapanHistoryAutomationGame {
       }
     }
 
-    // 6. 解放済み大型施設からの穏やかな自動備蓄ボーナス（通貨タワーへ少しずつ米俵が積まれる）
-    let bonusPerSec = 0;
-    for (const pad of this.world.pads) {
-      if (pad.unlocked && (pad.config.type === 'landmark' || pad.config.type === 'transport')) {
-        bonusPerSec += 0.45;
-      }
-    }
-    if (bonusPerSec > 0) {
-      this.passiveIncomeAccumulator += bonusPerSec * dt;
-      if (this.passiveIncomeAccumulator >= 1) {
-        const whole = Math.floor(this.passiveIncomeAccumulator);
-        this.passiveIncomeAccumulator -= whole;
-        this.currencySystem.addTowerBales(whole);
-      }
+    // 6. 自動化システム＆令和 AI自動経営モード
+    this.automation.update(dt, this.elapsedSec);
+    if (this.aiAutoEnabled && this.automation.isAiAvailable()) {
+      this.runAiAutoManagement(dt);
     }
 
-    // 7. 各サブシステム更新
+    // 7. ワールド・通貨・カメラ・HUD 更新
     this.world.update(dt, this.elapsedSec);
     this.currencySystem.update(dt, this.player.position, this.elapsedSec);
     this.isoCamera.update(dt, this.player.position);
 
     const { unlockedCount } = this.world.getTerritoryMetrics();
+    const key = this.buildUpgradeRows(this.upgradeRowsScratch);
+    if (this.hud.isUpgradeModalOpen()) {
+      this.hud.syncUpgradeModal(this.upgradeRowsScratch, key, this.currency);
+    }
+
+    let affordable = 0;
+    for (let i = 0; i < this.upgradeRowsScratch.length; i++) {
+      const row = this.upgradeRowsScratch[i];
+      if (row && row.level < row.maxLevel && this.currency >= row.cost) {
+        affordable += 1;
+      }
+    }
+
+    this.automation.collectManagerBadges(this.managerBadgesScratch);
+    const nextEra = ALL_ERAS[this.currentEraIndex + 1];
+
     this.hud.updateStats({
+      eraIndex: this.currentEraIndex,
       currency: this.currency,
       carryCount: this.player.getCarryCount(),
       maxCarry: this.player.getMaxCapacity(),
       unlockedCount,
-      totalPlots: JOMON_ERA_CONFIG.plots.length,
+      totalPlots: era.plots.length,
       questMessage: this.computeQuestMessage(),
+      affordableUpgrades: affordable,
+      managerBadges: this.managerBadgesScratch,
+      aiAvailable: this.automation.isAiAvailable(),
+      aiEnabled: this.aiAutoEnabled,
+      nextEraName: nextEra ? nextEra.name : null,
     });
   }
 
+  /** パッドへ資金を反映し、解放された際の演出・AIコア自動起動を実行 */
+  private applyPadInvestment(pad: ExpansionPadRuntime, spend: number): void {
+    const unlockedNow = this.world.investIntoPad(pad, spend);
+    if (!unlockedNow) return;
+
+    this.juice.playPlotUnlock();
+    this.isoCamera.triggerShake(0.2, 0.26);
+    this.syncCameraTerritoryZoom();
+    this.hud.showTriviaToast(pad.config.triviaToast);
+
+    if (pad.config.enablesAiAutoMode && !this.aiAutoEnabled) {
+      this.aiAutoEnabled = true;
+      this.hud.showTriviaToast('🤖 AIコア起動！全自動経営モードが ON になりました！');
+    }
+  }
+
+  /** 令和・未来「AIコア（全自動経営モード）」：遠隔回収＆最適投資を自動実行 */
+  private runAiAutoManagement(dt: number): void {
+    this.aiCollectCooldown -= dt;
+    if (this.aiCollectCooldown <= 0 && this.currencySystem.getTowerCount() > 0) {
+      this.aiCollectCooldown = 0.22;
+      const batch = Math.max(1, Math.ceil(this.currencySystem.getTowerCount() / 6));
+      const popped = this.currencySystem.popTowerBales(batch, this.tempVecA);
+      if (popped > 0) {
+        this.currencySystem.spawnFlyingItem({
+          kind: 'bale',
+          startX: this.tempVecA.x,
+          startY: this.tempVecA.y,
+          startZ: this.tempVecA.z,
+          endX: this.player.position.x,
+          endY: 0.72,
+          endZ: this.player.position.z,
+          trackPlayer: true,
+          arcHeight: 1.5,
+          duration: 0.28,
+          onComplete: () => {
+            this.currency += popped;
+          },
+        });
+      }
+    }
+
+    this.aiSpendCooldown -= dt;
+    if (this.aiSpendCooldown <= 0 && this.currency > 0) {
+      this.aiSpendCooldown = 0.45;
+
+      // 1) 最安の解放可能拡張パッドへ自動投資
+      let cheapestPad: ExpansionPadRuntime | null = null;
+      for (const pad of this.world.pads) {
+        if (!pad.visible || pad.unlocked || pad.remainingCost <= 0) continue;
+        if (!cheapestPad || pad.remainingCost < cheapestPad.remainingCost) {
+          cheapestPad = pad;
+        }
+      }
+      if (cheapestPad) {
+        const spend = Math.min(
+          this.currency,
+          cheapestPad.remainingCost,
+          Math.max(1, Math.ceil(cheapestPad.remainingCost / 4))
+        );
+        if (spend > 0) {
+          this.currency -= spend;
+          this.currencySystem.spawnFlyingItem({
+            kind: 'bale',
+            startX: this.player.position.x,
+            startY: 0.9,
+            startZ: this.player.position.z,
+            endX: cheapestPad.worldX,
+            endY: -0.25,
+            endZ: cheapestPad.worldZ,
+            arcHeight: 1.8,
+            duration: 0.25,
+            onComplete: () => {
+              if (cheapestPad) this.applyPadInvestment(cheapestPad, spend);
+            },
+          });
+          return;
+        }
+      }
+
+      // 2) 最安のアップグレードを自動購入
+      this.buildUpgradeRows(this.upgradeRowsScratch);
+      let bestRow: UpgradeRowData | null = null;
+      for (const row of this.upgradeRowsScratch) {
+        if (row.level >= row.maxLevel || this.currency < row.cost) continue;
+        if (!bestRow || row.cost < bestRow.cost) bestRow = row;
+      }
+      if (bestRow) {
+        this.handlePurchaseUpgrade(bestRow.id, true);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // アップグレード価格・購入ロジック
+  // -------------------------------------------------------------------------
+  private getPlayerUpgradeCost(kind: 'carry' | 'speed'): number {
+    const era = this.getCurrentEra();
+    const lv = kind === 'carry' ? this.carryLevel : this.speedLevel;
+    const base = kind === 'carry' ? 8 : 10;
+    const factor = kind === 'carry' ? 1.65 : 1.7;
+    return Math.round(base * era.costScale * Math.pow(factor, lv - 1));
+  }
+
+  private getPlotUpgradeCost(pad: ExpansionPadRuntime): number {
+    const base = pad.config.upgradeBaseCost ?? Math.max(5, Math.round(pad.config.unlockCost * 0.75));
+    return Math.round(base * Math.pow(1.6, pad.level - 1));
+  }
+
+  private buildUpgradeRows(out: UpgradeRowData[]): string {
+    out.length = 0;
+    const era = this.getCurrentEra();
+    let key = `${era.id}|c${this.carryLevel}|s${this.speedLevel}`;
+
+    out.push({
+      id: 'player_carry',
+      section: 'player',
+      icon: '🎒',
+      title: '背中の運搬容量',
+      effectText: `最大積載 ${10 + (this.carryLevel - 1) * 4} → ${10 + this.carryLevel * 4}`,
+      level: this.carryLevel,
+      maxLevel: MAX_PLAYER_UPGRADE_LEVEL,
+      cost: this.getPlayerUpgradeCost('carry'),
+    });
+
+    out.push({
+      id: 'player_speed',
+      section: 'player',
+      icon: '👟',
+      title: '移動スピード',
+      effectText: `移動速度 +${(this.speedLevel - 1) * 14}% → +${this.speedLevel * 14}%`,
+      level: this.speedLevel,
+      maxLevel: MAX_PLAYER_UPGRADE_LEVEL,
+      cost: this.getPlayerUpgradeCost('speed'),
+    });
+
+    for (const pad of this.world.pads) {
+      if (!pad.unlocked) continue;
+      key += `|${pad.config.id}:${pad.level}`;
+
+      let icon = '🌾';
+      let effect = '生産量アップ';
+      if (pad.config.type === 'worker_hut') {
+        const curW = (pad.config.initialWorkers ?? 1) + (pad.level - 1);
+        icon = pad.config.workerRole === 'drone' ? '🚁' : '🏃';
+        effect = pad.config.workerRole === 'drone'
+          ? `稼働ドローン ${curW}機 → ${curW + 1}機`
+          : `稼働人数 ${curW}人 → ${curW + 1}人`;
+      } else if (pad.config.type === 'manager' && pad.config.manager) {
+        const curM = managerEffectiveMult(pad.config.manager.multiplier, pad.level);
+        const nxtM = managerEffectiveMult(pad.config.manager.multiplier, pad.level + 1);
+        icon = '👑';
+        effect = `${pad.config.manager.roleLabel} ×${curM.toFixed(1)} → ×${nxtM.toFixed(1)}`;
+      } else if (pad.config.type === 'generator') {
+        icon = era.resourceIcon;
+        effect = `収穫価値 ×${(1 + 0.4 * (pad.level - 1)).toFixed(1)} → ×${(1 + 0.4 * pad.level).toFixed(1)}`;
+      } else {
+        icon = pad.config.type === 'transport' ? '🚂' : '⚙️';
+        const curR = this.automation.getFacilityRate(pad);
+        const nxtR = curR * (facilityLevelMult(pad.level + 1) / facilityLevelMult(pad.level));
+        effect = `自動収益 ${curR.toFixed(1)}/秒 → ${nxtR.toFixed(1)}/秒`;
+      }
+
+      out.push({
+        id: `plot:${pad.config.id}`,
+        section: 'facility',
+        icon,
+        title: pad.config.name,
+        effectText: effect,
+        level: pad.level,
+        maxLevel: pad.config.maxLevel,
+        cost: this.getPlotUpgradeCost(pad),
+      });
+    }
+
+    return key;
+  }
+
+  private handlePurchaseUpgrade(upgradeId: string, silent = false): void {
+    if (upgradeId === 'player_carry') {
+      if (this.carryLevel >= MAX_PLAYER_UPGRADE_LEVEL) return;
+      const cost = this.getPlayerUpgradeCost('carry');
+      if (this.currency < cost) return;
+      this.currency -= cost;
+      this.carryLevel += 1;
+      this.player.setUpgradeLevels(this.carryLevel, this.speedLevel);
+    } else if (upgradeId === 'player_speed') {
+      if (this.speedLevel >= MAX_PLAYER_UPGRADE_LEVEL) return;
+      const cost = this.getPlayerUpgradeCost('speed');
+      if (this.currency < cost) return;
+      this.currency -= cost;
+      this.speedLevel += 1;
+      this.player.setUpgradeLevels(this.carryLevel, this.speedLevel);
+    } else if (upgradeId.startsWith('plot:')) {
+      const plotId = upgradeId.slice(5);
+      const pad = this.world.pads.find((p) => p.config.id === plotId);
+      if (!pad || !pad.unlocked || pad.level >= pad.config.maxLevel) return;
+      const cost = this.getPlotUpgradeCost(pad);
+      if (this.currency < cost) return;
+      this.currency -= cost;
+      this.world.upgradePlotLevel(pad);
+    } else {
+      return;
+    }
+
+    if (!silent) {
+      this.juice.playPlotUnlock();
+    }
+    if (this.hud.isUpgradeModalOpen()) {
+      const key = this.buildUpgradeRows(this.upgradeRowsScratch);
+      this.hud.syncUpgradeModal(this.upgradeRowsScratch, key, this.currency, true);
+    }
+  }
+
   private syncCameraTerritoryZoom(): void {
+    const era = this.getCurrentEra();
     const { unlockedCount, maxGridDist } = this.world.getTerritoryMetrics();
-    this.isoCamera.updateTerritoryScale(
-      JOMON_ERA_CONFIG.cameraBaseZoom,
-      unlockedCount,
-      maxGridDist
-    );
+    this.isoCamera.updateTerritoryScale(era.cameraBaseZoom, unlockedCount, maxGridDist);
   }
 
   private computeQuestMessage(): string {
+    const era = this.getCurrentEra();
     const { unlockedCount } = this.world.getTerritoryMetrics();
-    if (unlockedCount >= JOMON_ERA_CONFIG.plots.length) {
-      return '縄文・弥生の全領地を開拓完了！';
+    const ratio = era.plots.length > 0 ? unlockedCount / era.plots.length : 1;
+    const nextEra = ALL_ERAS[this.currentEraIndex + 1];
+
+    if (unlockedCount >= era.plots.length) {
+      return nextEra ? `${nextEra.name}へ進化しよう！` : '令和・未来の完全自動化を達成！';
+    }
+    if (ratio >= 0.7 && nextEra) {
+      return `進化ボタンで${nextEra.name}へ進めます！`;
     }
     if (this.currency >= 5) {
-      return '白い点線の拡張パッドを踏んで領地を広げよう！';
+      return '白い点線パッドで領地や仲間を解放しよう！';
     }
     if (this.currencySystem.getTowerCount() > 0 && this.player.getCarryCount() === 0) {
-      return '倉庫横の米俵タワーに近づいてお米を回収しよう！';
+      return `${era.currencyName}タワーに近づいて回収しよう！`;
     }
     if (this.player.getCarryCount() >= 4) {
-      return '右の高床倉庫（納品所）へ稲穂を運ぼう！';
+      return `${era.deliveryHubLabel}へ運んで納品しよう！`;
     }
-    return '左の水田で稲穂を刈り取って集めよう！';
+    return `${era.resourceName}を集めてハブへ運ぼう！`;
   }
 
   private exposeDebugBridge(): void {
     window.__GAME_DEBUG__ = {
       getSnapshot: () => {
+        const era = this.getCurrentEra();
         const { unlockedCount } = this.world.getTerritoryMetrics();
+        this.automation.collectManagerBadges(this.managerBadgesScratch);
         return {
+          eraId: era.id,
+          eraIndex: this.currentEraIndex,
+          eraName: era.name,
           currency: this.currency,
           carryCount: this.player.getCarryCount(),
           maxCarry: this.player.getMaxCapacity(),
           towerCount: this.currencySystem.getTowerCount(),
           unlockedPlotCount: unlockedCount,
-          totalPlots: JOMON_ERA_CONFIG.plots.length,
+          totalPlots: era.plots.length,
+          eraProgress: era.plots.length > 0 ? Number((unlockedCount / era.plots.length).toFixed(2)) : 1,
           cameraZoom: Number(this.isoCamera.getCurrentZoom().toFixed(4)),
-          playerX: Number(this.player.position.x.toFixed(2)),
-          playerZ: Number(this.player.position.z.toFixed(2)),
+          activeWorkerCount: this.automation.getWorkerCount(),
+          activeDroneCount: this.automation.getDroneCount(),
+          activeVehicleCount: this.automation.getVisibleVehicleCount(),
+          activeManagers: [...this.managerBadgesScratch],
+          aiAutoAvailable: this.automation.isAiAvailable(),
+          aiAutoEnabled: this.aiAutoEnabled,
+          memoryGeometries: this.renderer.info.memory.geometries,
+          memoryTextures: this.renderer.info.memory.textures,
           visiblePads: this.world.pads
             .filter((p) => p.visible)
             .map((p) => ({
@@ -403,6 +764,20 @@ class JapanHistoryAutomationGame {
             })),
         };
       },
+      addCurrency: (amount: number) => {
+        this.currency = Math.max(0, this.currency + amount);
+      },
+      switchEra: (eraIndex: number) => {
+        this.switchEra(eraIndex);
+      },
+      unlockPlot: (plotId?: string) => {
+        const target = plotId
+          ? this.world.pads.find((p) => p.config.id === plotId && !p.unlocked)
+          : this.world.pads.find((p) => p.visible && !p.unlocked);
+        if (!target) return null;
+        this.applyPadInvestment(target, target.remainingCost);
+        return target.config.id;
+      },
     };
   }
 }
@@ -410,4 +785,3 @@ class JapanHistoryAutomationGame {
 window.addEventListener('DOMContentLoaded', () => {
   new JapanHistoryAutomationGame();
 });
-
