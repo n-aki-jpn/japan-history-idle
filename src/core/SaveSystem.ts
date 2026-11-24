@@ -1,0 +1,171 @@
+import type { SaveData } from '../types/game';
+
+/**
+ * 拡張セーブデータ（最高到達時代・サウンド／ハプティクス設定を含む）
+ */
+export interface ExtendedSaveData extends SaveData {
+  highestEraIndex: number;
+  soundEnabled: boolean;
+  hapticsEnabled: boolean;
+}
+
+const SAVE_STORAGE_KEY = 'japan_history_automation_save_v1';
+const OFFLINE_MIN_SECONDS = 30;
+const OFFLINE_MAX_SECONDS = 28800; // 最大8時間
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNonNegativeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function sanitizeStringArray(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') return null;
+    result.push(item);
+  }
+  return result;
+}
+
+function sanitizeNumberRecord(value: unknown): Record<string, number> | null {
+  if (!isPlainRecord(value)) return null;
+  const result: Record<string, number> = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+    result[key] = val;
+  }
+  return result;
+}
+
+/**
+ * localStorage による自動セーブ＆オフライン放置収益計算システム
+ */
+export class SaveSystem {
+  /** セーブデータを読み込み、型・整合性を検証して返す（破損・未保存時は null） */
+  public load(): ExtendedSaveData | null {
+    try {
+      const raw = localStorage.getItem(SAVE_STORAGE_KEY);
+      if (!raw) return null;
+
+      const parsed: unknown = JSON.parse(raw);
+      if (!isPlainRecord(parsed)) return null;
+
+      const currentEraIndex = parsed.currentEraIndex;
+      const currency = parsed.currency;
+      const lastSavedTimestamp = parsed.lastSavedTimestamp;
+      const playerCarryCapacityLevel = parsed.playerCarryCapacityLevel;
+      const playerMoveSpeedLevel = parsed.playerMoveSpeedLevel;
+      const wallTriggeredInCurrentEra = parsed.wallTriggeredInCurrentEra;
+      const aiAutoUpgradeEnabled = parsed.aiAutoUpgradeEnabled;
+
+      if (
+        !isFiniteNonNegativeNumber(currentEraIndex) ||
+        !isFiniteNonNegativeNumber(currency) ||
+        !isFiniteNonNegativeNumber(lastSavedTimestamp) ||
+        typeof playerCarryCapacityLevel !== 'number' ||
+        !Number.isFinite(playerCarryCapacityLevel) ||
+        playerCarryCapacityLevel < 1 ||
+        typeof playerMoveSpeedLevel !== 'number' ||
+        !Number.isFinite(playerMoveSpeedLevel) ||
+        playerMoveSpeedLevel < 1 ||
+        typeof wallTriggeredInCurrentEra !== 'boolean' ||
+        typeof aiAutoUpgradeEnabled !== 'boolean'
+      ) {
+        return null;
+      }
+
+      const unlockedPlotIds = sanitizeStringArray(parsed.unlockedPlotIds);
+      const unlockedTriviaIds = sanitizeStringArray(parsed.unlockedTriviaIds);
+      const plotRemainingCosts = sanitizeNumberRecord(parsed.plotRemainingCosts);
+      const plotLevels = sanitizeNumberRecord(parsed.plotLevels);
+
+      if (!unlockedPlotIds || !unlockedTriviaIds || !plotRemainingCosts || !plotLevels) {
+        return null;
+      }
+
+      const eraIdx = Math.floor(currentEraIndex);
+      const rawHighest = parsed.highestEraIndex;
+      const highestEraIndex =
+        typeof rawHighest === 'number' && Number.isFinite(rawHighest) && rawHighest >= eraIdx
+          ? Math.floor(rawHighest)
+          : eraIdx;
+
+      const soundEnabled = typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true;
+      const hapticsEnabled = typeof parsed.hapticsEnabled === 'boolean' ? parsed.hapticsEnabled : true;
+
+      return {
+        currentEraIndex: eraIdx,
+        currency,
+        unlockedPlotIds,
+        plotRemainingCosts,
+        plotLevels,
+        playerCarryCapacityLevel: Math.floor(playerCarryCapacityLevel),
+        playerMoveSpeedLevel: Math.floor(playerMoveSpeedLevel),
+        wallTriggeredInCurrentEra,
+        unlockedTriviaIds,
+        aiAutoUpgradeEnabled,
+        lastSavedTimestamp,
+        highestEraIndex,
+        soundEnabled,
+        hapticsEnabled,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** セーブデータを localStorage へ保存 */
+  public save(data: ExtendedSaveData): void {
+    try {
+      localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      // 容量上限やプライベートブラウズ制限時は無音でスキップ
+    }
+  }
+
+  /** セーブデータを削除 */
+  public clear(): void {
+    try {
+      localStorage.removeItem(SAVE_STORAGE_KEY);
+    } catch {
+      // ストレージ制限時は無視
+    }
+  }
+
+  /**
+   * 前回保存時刻からの経過時間に応じたオフライン放置収益を計算する。
+   * - 30秒未満は null
+   * - 上限 28,800秒（8時間）でクランプ
+   */
+  public computeOfflineReward(
+    saved: ExtendedSaveData,
+    nowMs: number,
+    autoIncomePerSec: number,
+    eraCostScale: number
+  ): { elapsedSec: number; rewardAmount: number } | null {
+    if (!Number.isFinite(nowMs) || !Number.isFinite(saved.lastSavedTimestamp)) {
+      return null;
+    }
+    const rawElapsedSec = Math.floor((nowMs - saved.lastSavedTimestamp) / 1000);
+    if (!Number.isFinite(rawElapsedSec) || rawElapsedSec < OFFLINE_MIN_SECONDS) {
+      return null;
+    }
+
+    const clampedSec = Math.min(OFFLINE_MAX_SECONDS, rawElapsedSec);
+    const safeIncome = Number.isFinite(autoIncomePerSec) && autoIncomePerSec > 0 ? autoIncomePerSec : 0;
+    const safeScale = Number.isFinite(eraCostScale) && eraCostScale > 0 ? eraCostScale : 1;
+    const rewardAmount = Math.max(
+      5,
+      Math.floor(clampedSec * Math.max(0.8 * safeScale, safeIncome * 0.65))
+    );
+
+    return {
+      elapsedSec: clampedSec,
+      rewardAmount,
+    };
+  }
+}

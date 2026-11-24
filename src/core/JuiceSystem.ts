@@ -10,10 +10,42 @@ export class JuiceSystem {
   private pickupCombo = 0;
   private lastPickupTime = 0;
   private lastLightHapticTime = 0;
+  private soundEnabled = true;
+  private hapticsEnabled = true;
+
+  /** 効果音ON/OFFを設定 */
+  public setSoundEnabled(v: boolean): void {
+    this.soundEnabled = v;
+  }
+
+  /** 効果音が有効かどうかを返す */
+  public isSoundEnabled(): boolean {
+    return this.soundEnabled;
+  }
+
+  /** ハプティクス振動ON/OFFを設定 */
+  public setHapticsEnabled(v: boolean): void {
+    this.hapticsEnabled = v;
+  }
+
+  /** ハプティクス振動が有効かどうかを返す */
+  public isHapticsEnabled(): boolean {
+    return this.hapticsEnabled;
+  }
+
+  /** Web環境でユーザー操作前の自動AudioContext/Vibrate警告・介入を防ぐ判定 */
+  private canTriggerWebFeedback(): boolean {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    if (cap?.isNativePlatform?.()) return true;
+    const ua = (navigator as unknown as { userActivation?: { hasBeenActive?: boolean } }).userActivation;
+    if (ua && !ua.hasBeenActive) return false;
+    return true;
+  }
 
   /** ユーザー初回タッチ時に AudioContext をアンロック */
   public unlockAudio(): void {
-    if (typeof window === 'undefined') return;
+    if (!this.canTriggerWebFeedback()) return;
     if (!this.audioCtx) {
       const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (Ctx) {
@@ -27,6 +59,7 @@ export class JuiceSystem {
 
   /** ハプティクス振動（連打過負荷を防ぐスロットル付き） */
   public haptic(level: 'light' | 'medium' | 'heavy'): void {
+    if (!this.hapticsEnabled || !this.canTriggerWebFeedback()) return;
     const now = performance.now();
     if (level === 'light' && now - this.lastLightHapticTime < 45) {
       return;
@@ -152,6 +185,48 @@ export class JuiceSystem {
     this.playScheduledTone(293.66, 293.66, 0.32, 0.48, 'sine', 0.13);
   }
 
+  /** VIP偉人出現時のきらめきチャイム */
+  public playVipAppear(): void {
+    this.haptic('medium');
+    const notes = [659.25, 880.0, 1046.5, 1318.51];
+    notes.forEach((freq, idx) => {
+      this.playScheduledTone(freq, freq * 1.02, idx * 0.055, 0.2, 'triangle', 0.12);
+    });
+  }
+
+  /** VIPクイズ正解時：3倍フィーバー突入ファンファーレ */
+  public playQuizCorrect(): void {
+    this.haptic('heavy');
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    notes.forEach((freq, idx) => {
+      const isLast = idx === notes.length - 1;
+      this.playScheduledTone(
+        freq,
+        freq * 1.02,
+        idx * 0.05,
+        isLast ? 0.36 : 0.18,
+        'triangle',
+        isLast ? 0.15 : 0.12
+      );
+    });
+  }
+
+  /** VIPクイズ不正解時（解説＋チップ受取のやさしいチャイム） */
+  public playQuizTip(): void {
+    this.haptic('light');
+    this.playScheduledTone(440.0, 493.88, 0, 0.14, 'sine', 0.1);
+    this.playScheduledTone(587.33, 659.25, 0.08, 0.18, 'sine', 0.1);
+  }
+
+  /** オフライン放置収益受取時の祝福チャイム */
+  public playOfflineClaim(): void {
+    this.haptic('medium');
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, idx) => {
+      this.playScheduledTone(freq, freq * 1.015, idx * 0.06, 0.24, 'triangle', 0.13);
+    });
+  }
+
   private playTone(
     startFreq: number,
     endFreq: number,
@@ -170,6 +245,7 @@ export class JuiceSystem {
     type: OscillatorType,
     gainPeak: number
   ): void {
+    if (!this.soundEnabled) return;
     const ctx = this.audioCtx;
     if (!ctx || ctx.state !== 'running') return;
 

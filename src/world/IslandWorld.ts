@@ -431,7 +431,48 @@ export class IslandWorld {
 
   /** 残額0到達：新タイルと施設が海から「ボコンッ！」とせり上がる演出を開始 */
   private unlockPlotWithBounce(pad: ExpansionPadRuntime): void {
+    this.createUnlockedPlotTile(pad, false);
+    this.spawnUnlockBurst(pad.worldX, 0.5, pad.worldZ);
+    this.refreshPadVisibility();
+  }
+
+  /** セーブデータから解放済み領地・残り投入コスト・施設レベルを即座に復元する */
+  public restoreSavedState(
+    unlockedIds: ReadonlySet<string>,
+    remainingCosts: Record<string, number>,
+    plotLevels: Record<string, number>
+  ): void {
+    for (const pad of this.pads) {
+      const id = pad.config.id;
+      if (unlockedIds.has(id)) {
+        const savedLv = plotLevels[id];
+        if (typeof savedLv === 'number' && Number.isFinite(savedLv)) {
+          pad.level = Math.max(1, Math.min(pad.config.maxLevel, Math.floor(savedLv)));
+        } else {
+          pad.level = 1;
+        }
+        if (!pad.unlocked) {
+          this.createUnlockedPlotTile(pad, true);
+        }
+        this.applyPadLevelToCropsAndLabel(pad);
+      } else {
+        const savedRem = remainingCosts[id];
+        if (typeof savedRem === 'number' && Number.isFinite(savedRem)) {
+          pad.remainingCost = Math.max(1, Math.min(pad.config.unlockCost, Math.round(savedRem)));
+          const ratio = 1 - pad.remainingCost / Math.max(1, pad.config.unlockCost);
+          const s = ratio > 0 ? Math.max(0.05, ratio) : 0.001;
+          pad.progressFillMesh.scale.set(s, 1, s);
+          this.redrawPadBadge(pad);
+        }
+      }
+    }
+    this.refreshPadVisibility();
+  }
+
+  /** 解放済みタイルの3D構築（immediate=true の場合はバウンス無しで即時配置） */
+  private createUnlockedPlotTile(pad: ExpansionPadRuntime, immediate: boolean): void {
     pad.unlocked = true;
+    pad.remainingCost = 0;
     pad.visible = false;
     pad.padGroup.visible = false;
     this.unlockedGridKeys.add(`${pad.config.gridX},${pad.config.gridY}`);
@@ -444,8 +485,13 @@ export class IslandWorld {
           ? 'stone'
           : 'ground';
     const tileGroup = this.createIslandBaseBlock(style);
-    tileGroup.position.set(pad.worldX, -1.65, pad.worldZ);
-    tileGroup.scale.setScalar(0.01);
+    if (immediate) {
+      tileGroup.position.set(pad.worldX, 0, pad.worldZ);
+      tileGroup.scale.setScalar(1);
+    } else {
+      tileGroup.position.set(pad.worldX, -1.65, pad.worldZ);
+      tileGroup.scale.setScalar(0.01);
+    }
 
     if (cfg.cropCount && cfg.cropCount > 0) {
       this.buildCropField(
@@ -454,7 +500,7 @@ export class IslandWorld {
     }
     buildPlotFacility(this.ctx, tileGroup, cfg);
 
-    const label = createLabel(this.ctx, `✨ ${cfg.name} Lv.1`, '#a8ff78', 460);
+    const label = createLabel(this.ctx, `✨ ${cfg.name} Lv.${pad.level}`, '#a8ff78', 460);
     label.sprite.scale.set(2.6, 0.43, 1);
     label.sprite.position.set(0, cfg.type === 'landmark' || cfg.type === 'manager' ? 2.9 : 2.1, 0);
     tileGroup.add(label.sprite);
@@ -462,28 +508,25 @@ export class IslandWorld {
 
     this.rootGroup.add(tileGroup);
     pad.unlockedTileGroup = tileGroup;
-    pad.bounceProgress = 0.001;
+    pad.bounceProgress = immediate ? 1 : 0.001;
 
-    const splashGeo = this.cachedGeo('splash', () => {
-      const g = new THREE.RingGeometry(0.6, 0.92, 28);
-      g.rotateX(-Math.PI / 2);
-      return g;
-    });
-    const splashMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false });
-    this.ctx.materials.push(splashMat);
-    const splash = new THREE.Mesh(splashGeo, splashMat);
-    splash.position.set(pad.worldX, -0.39, pad.worldZ);
-    this.rootGroup.add(splash);
-    pad.splashRingMesh = splash;
-
-    this.spawnUnlockBurst(pad.worldX, 0.5, pad.worldZ);
-    this.refreshPadVisibility();
+    if (!immediate) {
+      const splashGeo = this.cachedGeo('splash', () => {
+        const g = new THREE.RingGeometry(0.6, 0.92, 28);
+        g.rotateX(-Math.PI / 2);
+        return g;
+      });
+      const splashMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false });
+      this.ctx.materials.push(splashMat);
+      const splash = new THREE.Mesh(splashGeo, splashMat);
+      splash.position.set(pad.worldX, -0.39, pad.worldZ);
+      this.rootGroup.add(splash);
+      pad.splashRingMesh = splash;
+    }
   }
 
-  /** 施設を1段階強化し、新レベルを返す（上限・コスト判定は呼び出し側） */
-  public upgradePlotLevel(pad: ExpansionPadRuntime): number {
-    if (!pad.unlocked || pad.level >= pad.config.maxLevel) return pad.level;
-    pad.level += 1;
+  /** パッドの現在レベルに応じて作物の収穫価値・再生速度と頭上ラベルを同期 */
+  private applyPadLevelToCropsAndLabel(pad: ExpansionPadRuntime): void {
     const valueMult = 1 + 0.4 * (pad.level - 1);
     const regrowMult = 1 + 0.15 * (pad.level - 1);
     for (const crop of this.crops) {
@@ -493,6 +536,13 @@ export class IslandWorld {
       }
     }
     pad.unlockedLabel?.setText(`✨ ${pad.config.name} Lv.${pad.level}`);
+  }
+
+  /** 施設を1段階強化し、新レベルを返す（上限・コスト判定は呼び出し側） */
+  public upgradePlotLevel(pad: ExpansionPadRuntime): number {
+    if (!pad.unlocked || pad.level >= pad.config.maxLevel) return pad.level;
+    pad.level += 1;
+    this.applyPadLevelToCropsAndLabel(pad);
     this.spawnUnlockBurst(pad.worldX, 0.9, pad.worldZ);
     return pad.level;
   }

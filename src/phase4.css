@@ -1,0 +1,730 @@
+/* ==========================================================================
+   Phase 4: 歴史学習UI・VIPクイズ・オフライン放置収益・設定＆デバッグメニュー
+   390×844 スマホ縦画面（セーフエリア対応・横スクロールゼロ）基準
+   ========================================================================== */
+
+/* 1. #era-card ヘッダー内の設定ボタン（⚙️）＋時代名の横幅調整 */
+.era-header-row {
+  gap: 3px;
+  min-inline-size: 0;
+}
+
+.era-header-row .era-name {
+  font-size: 0.65rem;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.phase4-settings-btn {
+  pointer-events: auto;
+  position: relative;
+  flex-shrink: 0;
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 0.72rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* 見た目はコンパクトな 22×22px のまま、指で押しやすいタッチ領域を確保 */
+.phase4-settings-btn::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+.phase4-settings-btn:active {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* 2. #hud-subtop 直下のライブ状態バー（3倍フィーバー＆VIP到来ボタン） */
+.phase4-status-bar {
+  align-self: center;
+  width: 100%;
+  max-width: 370px;
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.phase4-status-bar[hidden] {
+  display: none;
+}
+
+.phase4-fever-banner {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1.5px solid #ffe07a;
+  background: linear-gradient(90deg, rgba(214, 62, 16, 0.94) 0%, rgba(235, 134, 22, 0.94) 100%);
+  color: #fffbe6;
+  font-size: 0.74rem;
+  font-weight: 900;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 14px rgba(255, 168, 36, 0.72), 0 3px 10px rgba(0, 0, 0, 0.34);
+  white-space: nowrap;
+}
+
+.phase4-fever-banner[hidden] {
+  display: none;
+}
+
+/* VIP到来ボタン（クリック対象を安定させるため box-shadow 発光のみ・scale アニメ禁止） */
+.phase4-vip-btn {
+  pointer-events: auto;
+  min-block-size: 36px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 2px solid #fff6cf;
+  background: linear-gradient(180deg, #ffe270 0%, #f59e0b 100%);
+  color: #361c00;
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 900;
+  line-height: 1.2;
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+  animation: phase4-vip-glow 1.15s ease-in-out infinite;
+}
+
+.phase4-vip-btn[hidden] {
+  display: none;
+}
+
+@keyframes phase4-vip-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 12px rgba(255, 214, 88, 0.65), 0 3px 10px rgba(0, 0, 0, 0.34);
+  }
+
+  50% {
+    box-shadow: 0 0 24px rgba(255, 238, 148, 0.98), 0 0 36px rgba(255, 174, 42, 0.75), 0 3px 12px rgba(0, 0, 0, 0.4);
+  }
+}
+
+/* 3. Phase 4 共通モーダルオーバーレイ（z-index: 28、#evolution-drama-overlay の下・#hud の上） */
+.phase4-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 28;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: max(12px, env(safe-area-inset-top, 0px));
+  padding-bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  padding-left: max(12px, env(safe-area-inset-left, 0px));
+  padding-right: max(12px, env(safe-area-inset-right, 0px));
+  background: rgba(8, 15, 26, 0.72);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+.phase4-modal-backdrop[hidden] {
+  display: none;
+}
+
+.phase4-modal-card {
+  width: min(100%, 366px);
+  max-height: 84dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 20px;
+  background: linear-gradient(180deg, #213044 0%, #15202e 100%);
+  border: 2px solid rgba(255, 209, 92, 0.55);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55), 0 0 20px rgba(255, 209, 92, 0.16);
+  color: #ffffff;
+  animation: phase4-card-in 0.2s cubic-bezier(0.22, 1.25, 0.36, 1);
+}
+
+@keyframes phase4-card-in {
+  from {
+    opacity: 0;
+    translate: 0px 10px;
+  }
+
+  to {
+    opacity: 1;
+    translate: 0px 0px;
+  }
+}
+
+.phase4-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+
+.phase4-modal-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 900;
+  line-height: 1.25;
+  color: var(--accent-gold);
+  overflow-wrap: anywhere;
+}
+
+.phase4-close-btn {
+  flex-shrink: 0;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.38);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-size: 0.94rem;
+  font-weight: 900;
+  cursor: pointer;
+  touch-action: manipulation;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.phase4-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 4. 歴史の"なぜ？"図鑑（#encyclopedia-modal） */
+.enc-quest-banner {
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(88, 214, 141, 0.14);
+  border: 1px solid rgba(88, 214, 141, 0.55);
+  font-size: 0.74rem;
+  font-weight: 800;
+  line-height: 1.4;
+  color: #d7fbe5;
+  overflow-wrap: anywhere;
+}
+
+.enc-tabs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  padding: 8px 14px 0;
+  flex-shrink: 0;
+}
+
+.enc-tab-btn {
+  min-block-size: 38px;
+  padding: 6px 8px;
+  border-radius: 11px;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #cfe0ee;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 900;
+  line-height: 1.2;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.enc-tab-btn.is-active {
+  border-color: var(--accent-gold);
+  background: linear-gradient(180deg, rgba(255, 209, 92, 0.26) 0%, rgba(255, 159, 28, 0.22) 100%);
+  color: #fff3c4;
+}
+
+.enc-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.enc-panel[hidden] {
+  display: none;
+}
+
+/* Tab A: 因果タイムライン4ステップカード */
+.timeline-era-card {
+  border-radius: 14px;
+  padding: 10px 11px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.timeline-era-card.is-locked {
+  opacity: 0.64;
+  background: rgba(0, 0, 0, 0.22);
+  border-style: dashed;
+}
+
+.timeline-era-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.timeline-era-name {
+  font-size: 0.84rem;
+  font-weight: 900;
+  color: var(--accent-gold);
+}
+
+.timeline-status-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 900;
+  background: rgba(88, 214, 141, 0.22);
+  color: #b8f5d0;
+  border: 1px solid rgba(88, 214, 141, 0.5);
+}
+
+.timeline-era-card.is-locked .timeline-status-pill {
+  background: rgba(255, 255, 255, 0.1);
+  color: #b4c3d1;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.timeline-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.timeline-step-box {
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(12, 20, 32, 0.56);
+  border-left: 3.5px solid #58d68d;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.42;
+  color: #eef5fc;
+  overflow-wrap: anywhere;
+}
+
+.timeline-step-box--bottleneck {
+  border-left-color: #ff6b6b;
+}
+
+.timeline-step-box--decision {
+  border-left-color: #ffd15c;
+}
+
+.timeline-step-box--outcome {
+  border-left-color: #56ccf2;
+  background: rgba(30, 62, 86, 0.42);
+}
+
+.timeline-step-label {
+  display: block;
+  font-size: 0.64rem;
+  font-weight: 900;
+  color: #ffd982;
+  margin-bottom: 1px;
+}
+
+.timeline-step-box--bottleneck .timeline-step-label {
+  color: #ff9c9c;
+}
+
+.timeline-step-box--outcome .timeline-step-label {
+  color: #8be2ff;
+}
+
+.timeline-arrow {
+  align-self: center;
+  font-size: 0.66rem;
+  font-weight: 900;
+  color: rgba(255, 255, 255, 0.45);
+  line-height: 1;
+}
+
+.timeline-locked-msg {
+  margin: 0;
+  font-size: 0.73rem;
+  font-weight: 700;
+  color: #9fb2c4;
+}
+
+/* Tab B: 施設＆偉人カード */
+.cards-era-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cards-era-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  font-weight: 900;
+  color: var(--accent-gold);
+  padding-bottom: 3px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.cards-era-count {
+  font-size: 0.68rem;
+  color: var(--text-sub);
+}
+
+.trivia-card {
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.trivia-card.is-manager {
+  border-color: rgba(255, 209, 92, 0.55);
+  background: rgba(66, 52, 22, 0.42);
+}
+
+.trivia-card.is-locked {
+  opacity: 0.55;
+  background: rgba(0, 0, 0, 0.22);
+  border-style: dashed;
+}
+
+.trivia-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.trivia-card-title {
+  font-size: 0.78rem;
+  font-weight: 900;
+  color: #ffffff;
+  overflow-wrap: anywhere;
+}
+
+.trivia-card-kind {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.6rem;
+  font-weight: 900;
+  background: rgba(255, 255, 255, 0.14);
+  color: #d6e6f2;
+}
+
+.trivia-card.is-manager .trivia-card-kind {
+  background: rgba(255, 209, 92, 0.25);
+  color: #ffe8a3;
+}
+
+.trivia-card-manager-meta {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #ffd982;
+}
+
+.trivia-card-text {
+  margin: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.42;
+  color: #dce9f5;
+  overflow-wrap: anywhere;
+}
+
+/* 5. VIP歴史2択クイズ（#vip-quiz-modal） */
+.quiz-era-chip {
+  align-self: flex-start;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 209, 92, 0.2);
+  border: 1px solid rgba(255, 209, 92, 0.55);
+  color: #ffe8a3;
+  font-size: 0.68rem;
+  font-weight: 900;
+}
+
+.quiz-question-box {
+  margin: 0;
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  font-size: 0.88rem;
+  font-weight: 800;
+  line-height: 1.5;
+  color: #ffffff;
+  overflow-wrap: anywhere;
+}
+
+.quiz-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quiz-choice-btn {
+  width: 100%;
+  min-block-size: 48px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1.5px solid rgba(255, 255, 255, 0.34);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 800;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  overflow-wrap: anywhere;
+}
+
+.quiz-choice-btn:disabled {
+  cursor: default;
+}
+
+.quiz-choice-btn.is-correct {
+  border-color: #58d68d;
+  background: rgba(88, 214, 141, 0.28);
+  color: #e6ffef;
+}
+
+.quiz-choice-btn.is-wrong {
+  border-color: #ff7676;
+  background: rgba(255, 82, 82, 0.24);
+  color: #ffdcdc;
+}
+
+.quiz-result-box {
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1.5px solid var(--accent-gold);
+  background: rgba(18, 30, 44, 0.88);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quiz-result-box[hidden] {
+  display: none;
+}
+
+.quiz-result-box.is-win {
+  border-color: #ffd15c;
+  background: rgba(66, 48, 12, 0.72);
+}
+
+.quiz-result-title {
+  font-size: 0.84rem;
+  font-weight: 900;
+  line-height: 1.35;
+  color: #ffe38a;
+}
+
+.quiz-result-tip {
+  font-size: 0.74rem;
+  font-weight: 900;
+  color: #9be8ff;
+}
+
+.quiz-result-explanation {
+  margin: 0;
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.48;
+  color: #eef5fc;
+  overflow-wrap: anywhere;
+}
+
+/* 6. オフライン放置収益ポップアップ（#offline-modal） */
+.offline-summary {
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.26);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.offline-elapsed {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--text-sub);
+}
+
+.offline-reward-value {
+  font-size: 1.35rem;
+  font-weight: 900;
+  color: var(--accent-gold);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 2px 8px rgba(255, 209, 92, 0.35);
+}
+
+.offline-note {
+  margin: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #cfe0ee;
+}
+
+/* 共通プライマリCTAボタン（安定ヒットボックスのため scale アニメ不使用） */
+.phase4-primary-btn {
+  width: 100%;
+  min-block-size: 46px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 2px solid #fff3c4;
+  background: linear-gradient(180deg, #ffd45e 0%, #ff981a 100%);
+  color: #361d00;
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 900;
+  line-height: 1.25;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 4px 14px rgba(255, 168, 36, 0.38), 0 3px 0 #b86200;
+}
+
+.phase4-primary-btn[hidden] {
+  display: none;
+}
+
+/* 7. 設定＆デバッグメニュー（#settings-modal） */
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-section-title {
+  margin: 0;
+  font-size: 0.72rem;
+  font-weight: 900;
+  color: var(--accent-green);
+}
+
+.settings-toggle-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+}
+
+.settings-toggle-btn {
+  min-block-size: 42px;
+  padding: 7px 8px;
+  border-radius: 11px;
+  border: 1.5px solid rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.08);
+  color: #cfe0ee;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 900;
+  line-height: 1.25;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.settings-toggle-btn.is-on {
+  border-color: #58d68d;
+  background: rgba(88, 214, 141, 0.22);
+  color: #d9ffea;
+}
+
+.debug-btn-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+}
+
+.debug-btn {
+  min-block-size: 40px;
+  padding: 6px 8px;
+  border-radius: 11px;
+  border: 1.5px solid rgba(255, 209, 92, 0.48);
+  background: rgba(255, 209, 92, 0.14);
+  color: #fff3c4;
+  font-family: inherit;
+  font-size: 0.71rem;
+  font-weight: 800;
+  line-height: 1.25;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.debug-btn--wide {
+  grid-column: 1 / -1;
+}
+
+.debug-era-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.debug-era-btn {
+  min-block-size: 38px;
+  padding: 5px 4px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(127, 243, 255, 0.45);
+  background: rgba(56, 232, 255, 0.12);
+  color: #c9f8ff;
+  font-family: inherit;
+  font-size: 0.68rem;
+  font-weight: 900;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.debug-danger-btn {
+  width: 100%;
+  min-block-size: 40px;
+  padding: 7px 10px;
+  border-radius: 11px;
+  border: 1.5px solid rgba(255, 92, 92, 0.72);
+  background: rgba(180, 32, 32, 0.34);
+  color: #ffd4d4;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 900;
+  cursor: pointer;
+  touch-action: manipulation;
+}

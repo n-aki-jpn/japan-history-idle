@@ -2,12 +2,16 @@ import './style.css';
 import * as THREE from 'three';
 import { IsoCameraController } from './core/IsoCamera';
 import { JuiceSystem } from './core/JuiceSystem';
+import { SaveSystem, type ExtendedSaveData } from './core/SaveSystem';
 import { ToonMaterialPalette } from './core/ToonMaterials';
 import { ALL_ERAS, TILE_SIZE } from './data/eras';
+import { CAUSAL_TIMELINES, pickQuizForEra } from './data/quizzes';
 import { PlayerController } from './entities/Player';
+import { VipVisitor } from './entities/VipVisitor';
 import { VirtualJoystick } from './input/VirtualJoystick';
 import { HudController, type UpgradeRowData } from './ui/HudController';
 import { EvolutionDramaModal, type DramaStep } from './ui/EvolutionDramaModal';
+import { Phase4UiController } from './ui/Phase4Modals';
 import type { EraConfig } from './types/game';
 import {
   AutomationSystem,
@@ -46,12 +50,23 @@ interface GameDebugBridge {
     dramaTaps: number;
     memoryGeometries: number;
     memoryTextures: number;
+    feverRemainingSec: number;
+    feverMultiplier: number;
+    vipActive: boolean;
+    unlockedTriviaCount: number;
+    highestEraIndex: number;
+    soundEnabled: boolean;
+    hapticsEnabled: boolean;
+    anyPhase4ModalOpen: boolean;
     visiblePads: { id: string; name: string; worldX: number; worldZ: number; remainingCost: number }[];
   };
   addCurrency: (amount: number) => void;
   switchEra: (eraIndex: number) => void;
   unlockPlot: (plotId?: string) => string | null;
   triggerWallNow: () => void;
+  spawnVipNow: () => void;
+  simulateOffline: (seconds: number) => void;
+  resetSave: () => void;
 }
 
 declare global {
@@ -69,13 +84,17 @@ class JapanHistoryAutomationGame {
 
   private readonly isoCamera: IsoCameraController;
   private readonly juice = new JuiceSystem();
+  private readonly saveSystem = new SaveSystem();
   private readonly hud: HudController;
   private readonly dramaModal = new EvolutionDramaModal();
+  private readonly phase4Ui: Phase4UiController;
   private readonly joystick: VirtualJoystick;
 
   private currentEraIndex = 0;
+  private highestEraIndex = 0;
   private palette: ToonMaterialPalette;
   private player: PlayerController;
+  private vipVisitor: VipVisitor;
   private world: IslandWorld;
   private currencySystem: CurrencySystem;
   private automation: AutomationSystem;
@@ -86,6 +105,12 @@ class JapanHistoryAutomationGame {
   private speedLevel = 1;
   private aiAutoEnabled = false;
   private wallTriggeredInCurrentEra = false;
+  private unlockedTriviaIds = new Set<string>();
+  private feverRemainingSec = 0;
+  private vipSpawnTimer = 22;
+  private lastQuizId: string | null = null;
+  private autoSaveTimer = 5;
+  private suppressSave = false;
 
   private deliverCooldown = 0;
   private magnetCooldown = 0;
@@ -159,6 +184,8 @@ class JapanHistoryAutomationGame {
         this.juice.unlockAudio();
         this.juice.haptic('medium');
         this.aiAutoEnabled = !this.aiAutoEnabled;
+        this.suppressSave = false;
+        this.saveGameState();
         this.hud.showTriviaToast(
           this.aiAutoEnabled
             ? '🤖 AI自動経営モード ON！自動で資金回収＆設備投資を行います'
@@ -195,7 +222,116 @@ class JapanHistoryAutomationGame {
       onQuestTap: () => {
         this.juice.unlockAudio();
         this.juice.haptic('light');
-        this.hud.showTriviaToast(this.computeQuestMessage());
+        this.joystick.reset();
+        this.phase4Ui.openEncyclopedia(
+          ALL_ERAS,
+          CAUSAL_TIMELINES,
+          this.highestEraIndex,
+          this.unlockedTriviaIds,
+          this.computeQuestMessage()
+        );
+      },
+    });
+
+    this.phase4Ui = new Phase4UiController({
+      onOpenEncyclopediaRequest: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.joystick.reset();
+        this.phase4Ui.openEncyclopedia(
+          ALL_ERAS,
+          CAUSAL_TIMELINES,
+          this.highestEraIndex,
+          this.unlockedTriviaIds,
+          this.computeQuestMessage()
+        );
+      },
+      onOpenQuizRequest: () => {
+        this.juice.unlockAudio();
+        this.openVipQuiz();
+      },
+      onOpenSettingsRequest: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.joystick.reset();
+        this.phase4Ui.openSettingsModal(
+          this.juice.isSoundEnabled(),
+          this.juice.isHapticsEnabled()
+        );
+      },
+      onToggleSound: () => {
+        this.juice.unlockAudio();
+        this.juice.setSoundEnabled(!this.juice.isSoundEnabled());
+        this.juice.haptic('light');
+        this.phase4Ui.syncSettingsToggles(
+          this.juice.isSoundEnabled(),
+          this.juice.isHapticsEnabled()
+        );
+        this.suppressSave = false;
+        this.saveGameState();
+      },
+      onToggleHaptics: () => {
+        this.juice.unlockAudio();
+        this.juice.setHapticsEnabled(!this.juice.isHapticsEnabled());
+        this.juice.haptic('light');
+        this.phase4Ui.syncSettingsToggles(
+          this.juice.isSoundEnabled(),
+          this.juice.isHapticsEnabled()
+        );
+        this.suppressSave = false;
+        this.saveGameState();
+      },
+      onDebugBoostCurrency: () => {
+        this.juice.unlockAudio();
+        const era = this.getCurrentEra();
+        const boost = Math.round(1000 * era.costScale);
+        this.currency += boost;
+        this.juice.playCurrencyCollect();
+        this.suppressSave = false;
+        this.saveGameState();
+        this.hud.showTriviaToast(
+          `💰 資金ブースト +${era.currencyIcon} ${boost.toLocaleString('ja-JP')} ${era.currencyUnit}`
+        );
+      },
+      onDebugTriggerWall: () => {
+        this.juice.unlockAudio();
+        this.phase4Ui.closeAllModals();
+        this.joystick.reset();
+        this.triggerWallEvent();
+        this.suppressSave = false;
+        this.saveGameState();
+      },
+      onDebugSpawnVip: () => {
+        this.juice.unlockAudio();
+        this.vipVisitor.spawn();
+        this.juice.playVipAppear();
+        this.phase4Ui.updateLiveBanners(this.vipVisitor.isActive(), this.feverRemainingSec);
+        this.hud.showTriviaToast('👑 VIPがフィールド南西に出現しました！');
+      },
+      onDebugStartFever: () => {
+        this.juice.unlockAudio();
+        this.feverRemainingSec = 30;
+        this.automation.setFeverMultiplier(3.0);
+        this.phase4Ui.updateLiveBanners(this.vipVisitor.isActive(), this.feverRemainingSec);
+        this.juice.playQuizCorrect();
+        this.hud.showTriviaToast('🔥 3倍フィーバー（30秒）を発動しました！');
+      },
+      onDebugTestOffline: () => {
+        this.juice.unlockAudio();
+        this.simulateOffline(3600);
+      },
+      onDebugSwitchEra: (eraIndex) => {
+        this.juice.unlockAudio();
+        this.phase4Ui.closeAllModals();
+        this.highestEraIndex = Math.max(this.highestEraIndex, eraIndex);
+        this.switchEra(eraIndex);
+      },
+      onDebugResetSave: () => {
+        this.juice.unlockAudio();
+        this.resetSave();
+      },
+      onModalClosed: () => {
+        this.joystick.reset();
       },
     });
 
@@ -210,31 +346,91 @@ class JapanHistoryAutomationGame {
       onPinchZoom: (scaleFactor) => this.isoCamera.applyUserZoomDelta(scaleFactor),
     });
 
-    // 初期時代のワールド構築
+    // セーブデータ読み込み
+    const saved = this.saveSystem.load();
+    if (saved) {
+      this.currentEraIndex = Math.max(0, Math.min(ALL_ERAS.length - 1, saved.currentEraIndex));
+      this.highestEraIndex = Math.max(
+        this.currentEraIndex,
+        Math.min(ALL_ERAS.length - 1, saved.highestEraIndex)
+      );
+      this.currency = saved.currency;
+      this.carryLevel = Math.max(1, Math.min(MAX_PLAYER_UPGRADE_LEVEL, saved.playerCarryCapacityLevel));
+      this.speedLevel = Math.max(1, Math.min(MAX_PLAYER_UPGRADE_LEVEL, saved.playerMoveSpeedLevel));
+      this.aiAutoEnabled = saved.aiAutoUpgradeEnabled;
+      this.unlockedTriviaIds = new Set(saved.unlockedTriviaIds);
+      this.juice.setSoundEnabled(saved.soundEnabled);
+      this.juice.setHapticsEnabled(saved.hapticsEnabled);
+      this.wallTriggeredInCurrentEra =
+        saved.wallTriggeredInCurrentEra && this.currentEraIndex < ALL_ERAS.length - 1;
+    }
+
+    // 初期時代（またはセーブ復元先時代）のワールド構築
     const era = this.getCurrentEra();
     this.palette = new ToonMaterialPalette();
     this.scene.background = new THREE.Color(era.skyColor);
 
     this.player = new PlayerController(this.palette, era);
     this.player.setUpgradeLevels(this.carryLevel, this.speedLevel);
+    this.vipVisitor = new VipVisitor(this.palette);
     this.world = new IslandWorld(era, this.palette);
     this.currencySystem = new CurrencySystem(this.palette, era, TILE_SIZE * 1, TILE_SIZE * 1);
     this.automation = new AutomationSystem(era, this.palette, this.world, this.currencySystem);
     this.wallSystem = new WallBottleneckSystem(era, this.palette);
 
+    if (saved) {
+      this.world.restoreSavedState(
+        new Set(saved.unlockedPlotIds),
+        saved.plotRemainingCosts,
+        saved.plotLevels
+      );
+      if (this.wallTriggeredInCurrentEra && this.currentEraIndex < ALL_ERAS.length - 1) {
+        this.wallSystem.activateWall();
+        this.dramaModal.showWallBanner(era);
+      }
+      this.automation.computeBuffs();
+    }
+
     this.scene.add(
       this.player.group,
       this.player.cargoInstancedMesh,
+      this.vipVisitor.group,
       this.world.rootGroup,
       this.currencySystem.group,
       this.automation.group,
       this.wallSystem.group
     );
     this.hud.applyEraTheme(era);
+    this.phase4Ui.syncSettingsToggles(
+      this.juice.isSoundEnabled(),
+      this.juice.isHapticsEnabled()
+    );
 
     window.addEventListener('resize', this.handleResize);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    window.addEventListener('pagehide', this.handlePageHide);
     this.syncCameraTerritoryZoom();
     this.exposeDebugBridge();
+
+    if (saved) {
+      const offline = this.saveSystem.computeOfflineReward(
+        saved,
+        Date.now(),
+        this.automation.getEstimatedAutoIncomePerSec(),
+        era.costScale
+      );
+      if (offline) {
+        this.phase4Ui.openOfflineModal(offline.elapsedSec, offline.rewardAmount, era, () => {
+          this.currency += offline.rewardAmount;
+          this.juice.playOfflineClaim();
+          this.suppressSave = false;
+          this.saveGameState();
+          this.hud.showTriviaToast(
+            `🎁 放置収益 +${era.currencyIcon} ${offline.rewardAmount.toLocaleString('ja-JP')} ${era.currencyUnit} を受け取りました！`
+          );
+        });
+      }
+    }
 
     requestAnimationFrame(this.loop);
   }
@@ -247,7 +443,7 @@ class JapanHistoryAutomationGame {
    * 時代進化：旧時代のメッシュ・マテリアル・テクスチャを100% dispose() して
    * 新時代の建物・地形・通貨・衣装へ完全刷新する（旧新を混ぜない）
    */
-  public switchEra(nextIndex: number, fromDrama = false): void {
+  public switchEra(nextIndex: number, fromDrama = false, skipSave = false): void {
     const targetEra = ALL_ERAS[nextIndex];
     if (!targetEra) return;
 
@@ -259,6 +455,7 @@ class JapanHistoryAutomationGame {
     this.scene.remove(
       this.player.group,
       this.player.cargoInstancedMesh,
+      this.vipVisitor.group,
       this.world.rootGroup,
       this.currencySystem.group,
       this.automation.group,
@@ -268,20 +465,24 @@ class JapanHistoryAutomationGame {
     this.automation.dispose();
     this.world.dispose();
     this.currencySystem.dispose();
+    this.vipVisitor.dispose();
     this.player.dispose();
     this.palette.dispose();
 
     // 新時代構築
     this.currentEraIndex = nextIndex;
+    this.highestEraIndex = Math.max(this.highestEraIndex, nextIndex);
     this.currency = 0;
     this.aiAutoEnabled = false;
     this.wallTriggeredInCurrentEra = false;
+    this.vipSpawnTimer = 22;
 
     this.palette = new ToonMaterialPalette();
     this.scene.background = new THREE.Color(targetEra.skyColor);
 
     this.player = new PlayerController(this.palette, targetEra);
     this.player.setUpgradeLevels(this.carryLevel, this.speedLevel);
+    this.vipVisitor = new VipVisitor(this.palette);
     this.world = new IslandWorld(targetEra, this.palette);
     this.currencySystem = new CurrencySystem(this.palette, targetEra, TILE_SIZE * 1, TILE_SIZE * 1);
     this.automation = new AutomationSystem(targetEra, this.palette, this.world, this.currencySystem);
@@ -290,6 +491,7 @@ class JapanHistoryAutomationGame {
     this.scene.add(
       this.player.group,
       this.player.cargoInstancedMesh,
+      this.vipVisitor.group,
       this.world.rootGroup,
       this.currencySystem.group,
       this.automation.group,
@@ -304,6 +506,11 @@ class JapanHistoryAutomationGame {
     this.isoCamera.triggerShake(0.24, 0.3);
     this.syncCameraTerritoryZoom();
     this.hud.showTriviaToast(`✨ ${targetEra.name}へ突入！街並み・衣装・自動化が一新されました！`);
+
+    if (!skipSave) {
+      this.suppressSave = false;
+      this.saveGameState();
+    }
   }
 
   /** 歴史の壁（ボトルネック）を発生させ、警告バナー・効果音・カメラ振動を起動 */
@@ -315,6 +522,8 @@ class JapanHistoryAutomationGame {
     this.dramaModal.showWallBanner(era);
     this.juice.playWallWarning();
     this.isoCamera.triggerShake(0.26, 0.35);
+    this.suppressSave = false;
+    this.saveGameState();
   }
 
   private readonly handleResize = (): void => {
@@ -323,6 +532,18 @@ class JapanHistoryAutomationGame {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
     this.isoCamera.resize(w, h);
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (document.visibilityState === 'hidden' && !this.suppressSave) {
+      this.saveGameState();
+    }
+  };
+
+  private readonly handlePageHide = (): void => {
+    if (!this.suppressSave) {
+      this.saveGameState();
+    }
   };
 
   private readonly loop = (now: number): void => {
@@ -340,10 +561,13 @@ class JapanHistoryAutomationGame {
     const era = this.getCurrentEra();
 
     // 1. ジョイスティック入力（モーダル・時代進化ドラマ表示中は移動を止める）
-    const input =
-      this.hud.isUpgradeModalOpen() || this.dramaModal.isOpen()
-        ? { worldX: 0, worldZ: 0, magnitude: 0, active: false }
-        : this.joystick.getVector();
+    const anyModalOpen =
+      this.hud.isUpgradeModalOpen() ||
+      this.dramaModal.isOpen() ||
+      this.phase4Ui.isAnyModalOpen();
+    const input = anyModalOpen
+      ? { worldX: 0, worldZ: 0, magnitude: 0, active: false }
+      : this.joystick.getVector();
 
     this.player.update(
       dt,
@@ -495,7 +719,7 @@ class JapanHistoryAutomationGame {
       }
     }
 
-    // 6. 歴史の壁判定＆自動化システム＆令和 AI自動経営モード
+    // 6. 歴史の壁判定＆VIP・フィーバー＆自動化システム＆令和 AI自動経営モード
     const { unlockedCount } = this.world.getTerritoryMetrics();
     const eraProgressRatio = era.plots.length > 0 ? unlockedCount / era.plots.length : 1;
     if (
@@ -506,10 +730,38 @@ class JapanHistoryAutomationGame {
       this.triggerWallEvent();
     }
 
+    if (this.feverRemainingSec > 0) {
+      this.feverRemainingSec = Math.max(0, this.feverRemainingSec - dt);
+    }
+    const feverMult = this.feverRemainingSec > 0 ? 3.0 : 1.0;
+    this.automation.setFeverMultiplier(feverMult);
+
+    if (!this.vipVisitor.isActive() && !anyModalOpen) {
+      this.vipSpawnTimer -= dt;
+      if (this.vipSpawnTimer <= 0) {
+        this.vipSpawnTimer = 35;
+        this.vipVisitor.spawn();
+        this.juice.playVipAppear();
+      }
+    }
+    this.vipVisitor.update(dt, this.elapsedSec);
+    if (!anyModalOpen && this.vipVisitor.isPlayerNear(px, pz)) {
+      this.openVipQuiz();
+    }
+    this.phase4Ui.updateLiveBanners(this.vipVisitor.isActive(), this.feverRemainingSec);
+
     this.automation.setWallState(this.wallSystem.getEfficiencyMultiplier(), this.checkWallBlocked);
     this.automation.update(dt, this.elapsedSec);
     if (this.aiAutoEnabled && this.automation.isAiAvailable()) {
       this.runAiAutoManagement(dt);
+    }
+
+    this.autoSaveTimer -= dt;
+    if (this.autoSaveTimer <= 0) {
+      this.autoSaveTimer = 5;
+      if (!this.suppressSave) {
+        this.saveGameState();
+      }
     }
 
     // 7. ワールド・ボトルネック・通貨・カメラ・HUD 更新
@@ -556,6 +808,7 @@ class JapanHistoryAutomationGame {
     const unlockedNow = this.world.investIntoPad(pad, spend);
     if (!unlockedNow) return;
 
+    this.unlockedTriviaIds.add(pad.config.id);
     this.juice.playPlotUnlock();
     this.isoCamera.triggerShake(0.2, 0.26);
     this.syncCameraTerritoryZoom();
@@ -565,6 +818,9 @@ class JapanHistoryAutomationGame {
       this.aiAutoEnabled = true;
       this.hud.showTriviaToast('🤖 AIコア起動！全自動経営モードが ON になりました！');
     }
+
+    this.suppressSave = false;
+    this.saveGameState();
   }
 
   /** 令和・未来「AIコア（全自動経営モード）」：遠隔回収＆最適投資を自動実行 */
@@ -763,6 +1019,8 @@ class JapanHistoryAutomationGame {
       const key = this.buildUpgradeRows(this.upgradeRowsScratch);
       this.hud.syncUpgradeModal(this.upgradeRowsScratch, key, this.currency, true);
     }
+    this.suppressSave = false;
+    this.saveGameState();
   }
 
   private syncCameraTerritoryZoom(): void {
@@ -793,6 +1051,133 @@ class JapanHistoryAutomationGame {
       return `${era.deliveryHubLabel}へ運んで納品しよう！`;
     }
     return `${era.resourceName}を集めてハブへ運ぼう！`;
+  }
+
+  private openVipQuiz(): void {
+    if (
+      this.phase4Ui.isAnyModalOpen() ||
+      this.dramaModal.isOpen() ||
+      this.hud.isUpgradeModalOpen()
+    ) {
+      return;
+    }
+
+    const era = this.getCurrentEra();
+    this.vipVisitor.dismiss();
+    this.vipSpawnTimer = 35;
+    this.joystick.reset();
+
+    const quiz = pickQuizForEra(era.id, this.lastQuizId);
+    this.lastQuizId = quiz.id;
+    const tipAmount = Math.max(5, Math.round(12 * era.costScale));
+
+    this.phase4Ui.openQuizModal(quiz, era, tipAmount, (correct) => {
+      if (correct) {
+        this.feverRemainingSec = 30;
+        this.juice.playQuizCorrect();
+      } else {
+        this.currency += tipAmount;
+        this.juice.playQuizTip();
+      }
+      this.suppressSave = false;
+      this.saveGameState();
+    });
+  }
+
+  private simulateOffline(seconds: number): void {
+    const era = this.getCurrentEra();
+    const safeSec = Math.max(30, Math.floor(seconds));
+    const syntheticSave: ExtendedSaveData = {
+      currentEraIndex: this.currentEraIndex,
+      highestEraIndex: this.highestEraIndex,
+      currency: this.currency,
+      unlockedPlotIds: [],
+      plotRemainingCosts: {},
+      plotLevels: {},
+      playerCarryCapacityLevel: this.carryLevel,
+      playerMoveSpeedLevel: this.speedLevel,
+      wallTriggeredInCurrentEra: this.wallTriggeredInCurrentEra,
+      unlockedTriviaIds: Array.from(this.unlockedTriviaIds),
+      aiAutoUpgradeEnabled: this.aiAutoEnabled,
+      soundEnabled: this.juice.isSoundEnabled(),
+      hapticsEnabled: this.juice.isHapticsEnabled(),
+      lastSavedTimestamp: Date.now() - safeSec * 1000,
+    };
+
+    const reward = this.saveSystem.computeOfflineReward(
+      syntheticSave,
+      Date.now(),
+      this.automation.getEstimatedAutoIncomePerSec(),
+      era.costScale
+    );
+    if (!reward) return;
+
+    this.joystick.reset();
+    this.phase4Ui.openOfflineModal(reward.elapsedSec, reward.rewardAmount, era, () => {
+      this.currency += reward.rewardAmount;
+      this.juice.playOfflineClaim();
+      this.suppressSave = false;
+      this.saveGameState();
+      this.hud.showTriviaToast(
+        `🎁 放置収益 +${era.currencyIcon} ${reward.rewardAmount.toLocaleString('ja-JP')} ${era.currencyUnit} を受け取りました！`
+      );
+    });
+  }
+
+  private resetSave(): void {
+    this.phase4Ui.closeAllModals();
+    this.hud.closeUpgradeModal();
+    this.dramaModal.hideWallBanner();
+    this.suppressSave = true;
+    this.saveSystem.clear();
+
+    this.highestEraIndex = 0;
+    this.carryLevel = 1;
+    this.speedLevel = 1;
+    this.unlockedTriviaIds.clear();
+    this.feverRemainingSec = 0;
+    this.vipSpawnTimer = 22;
+    this.lastQuizId = null;
+    this.autoSaveTimer = 5;
+
+    this.switchEra(0, false, true);
+    this.automation.setFeverMultiplier(1.0);
+    this.phase4Ui.updateLiveBanners(false, 0);
+    this.hud.showTriviaToast('🗑️ セーブデータを初期化しました！縄文・弥生時代からスタートします');
+  }
+
+  private saveGameState(): void {
+    const unlockedPlotIds: string[] = [];
+    const plotRemainingCosts: Record<string, number> = {};
+    const plotLevels: Record<string, number> = {};
+
+    for (const pad of this.world.pads) {
+      if (pad.unlocked) {
+        unlockedPlotIds.push(pad.config.id);
+        if (pad.level > 1) {
+          plotLevels[pad.config.id] = pad.level;
+        }
+      } else if (pad.remainingCost < pad.config.unlockCost) {
+        plotRemainingCosts[pad.config.id] = pad.remainingCost;
+      }
+    }
+
+    this.saveSystem.save({
+      currentEraIndex: this.currentEraIndex,
+      highestEraIndex: this.highestEraIndex,
+      currency: this.currency,
+      unlockedPlotIds,
+      plotRemainingCosts,
+      plotLevels,
+      playerCarryCapacityLevel: this.carryLevel,
+      playerMoveSpeedLevel: this.speedLevel,
+      wallTriggeredInCurrentEra: this.wallTriggeredInCurrentEra,
+      unlockedTriviaIds: Array.from(this.unlockedTriviaIds),
+      aiAutoUpgradeEnabled: this.aiAutoEnabled,
+      soundEnabled: this.juice.isSoundEnabled(),
+      hapticsEnabled: this.juice.isHapticsEnabled(),
+      lastSavedTimestamp: Date.now(),
+    });
   }
 
   private exposeDebugBridge(): void {
@@ -827,6 +1212,14 @@ class JapanHistoryAutomationGame {
           dramaTaps: this.dramaModal.getCurrentTaps(),
           memoryGeometries: this.renderer.info.memory.geometries,
           memoryTextures: this.renderer.info.memory.textures,
+          feverRemainingSec: Number(this.feverRemainingSec.toFixed(2)),
+          feverMultiplier: this.feverRemainingSec > 0 ? 3.0 : 1.0,
+          vipActive: this.vipVisitor.isActive(),
+          unlockedTriviaCount: this.unlockedTriviaIds.size,
+          highestEraIndex: this.highestEraIndex,
+          soundEnabled: this.juice.isSoundEnabled(),
+          hapticsEnabled: this.juice.isHapticsEnabled(),
+          anyPhase4ModalOpen: this.phase4Ui.isAnyModalOpen(),
           visiblePads: this.world.pads
             .filter((p) => p.visible)
             .map((p) => ({
@@ -854,6 +1247,17 @@ class JapanHistoryAutomationGame {
       },
       triggerWallNow: () => {
         this.triggerWallEvent();
+      },
+      spawnVipNow: () => {
+        this.vipVisitor.spawn();
+        this.juice.playVipAppear();
+        this.phase4Ui.updateLiveBanners(this.vipVisitor.isActive(), this.feverRemainingSec);
+      },
+      simulateOffline: (seconds: number) => {
+        this.simulateOffline(seconds);
+      },
+      resetSave: () => {
+        this.resetSave();
       },
     };
   }

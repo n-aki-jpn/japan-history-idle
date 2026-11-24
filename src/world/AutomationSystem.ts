@@ -99,6 +99,7 @@ export class AutomationSystem {
   private droneCount = 0;
   private readonly workerBaseSpeed: number;
   private wallEfficiencyMult = 1.0;
+  private feverMult = 1.0;
   private isWallBlocked: ((x: number, z: number) => boolean) | null = null;
 
   private readonly workers: WorkerAgent[] = [];
@@ -518,12 +519,19 @@ export class AutomationSystem {
     }
   }
 
-  /** 納品価値（偉人バフ込み）を整数の通貨数へ換算。端数は持ち越す */
+  /** 納品価値（偉人バフ・フィーバー倍率込み）を整数の通貨数へ換算。端数は持ち越す */
   public computeDeliveryBales(rawValue: number): number {
-    const v = rawValue * this.buffs.deliveryValueMult * this.buffs.globalIncomeMult + this.deliveryRemainder;
+    const v =
+      rawValue * this.buffs.deliveryValueMult * this.buffs.globalIncomeMult * this.feverMult +
+      this.deliveryRemainder;
     const whole = Math.floor(v);
     this.deliveryRemainder = v - whole;
     return whole;
+  }
+
+  /** フィーバー倍率を設定する（通常 1.0 / クイズ正解フィーバー時 3.0） */
+  public setFeverMultiplier(mult: number): void {
+    this.feverMult = Math.max(0.1, mult);
   }
 
   public getWorkerCount(): number {
@@ -567,8 +575,50 @@ export class AutomationSystem {
       facilityLevelMult(pad.level) *
       speed *
       this.buffs.globalIncomeMult *
-      this.wallEfficiencyMult
+      this.wallEfficiencyMult *
+      this.feverMult
     );
+  }
+
+  /** 解放済みの全自動化設備・輸送機関・NPC・ドローンによる推定自動収益（通貨/秒）を返す */
+  public getEstimatedAutoIncomePerSec(): number {
+    this.computeBuffs();
+
+    let total = 0;
+    for (const pad of this.world.pads) {
+      if (!pad.unlocked) continue;
+      total += this.getFacilityRate(pad);
+    }
+
+    if (this.workerCount > 0 || this.droneCount > 0) {
+      let cropSum = 0;
+      const crops = this.world.crops;
+      for (let i = 0; i < crops.length; i++) {
+        const c = crops[i];
+        if (c) cropSum += c.currencyValue;
+      }
+      const avgCropVal = crops.length > 0 ? cropSum / crops.length : this.era.starterCropValue;
+      const deliveryMult =
+        this.buffs.deliveryValueMult *
+        this.buffs.globalIncomeMult *
+        this.wallEfficiencyMult *
+        this.feverMult;
+
+      if (this.workerCount > 0) {
+        const workerSpeed = this.workerBaseSpeed * (1 + (this.buffs.automationSpeedMult - 1) * 0.6);
+        const workerTripsPerSec = workerSpeed / 9.0;
+        total += this.workerCount * workerTripsPerSec * WORKER_CARRY_MAX * avgCropVal * deliveryMult;
+      }
+
+      if (this.droneCount > 0) {
+        const droneSpeed =
+          4.4 * (1 + (this.buffs.automationSpeedMult - 1) * 0.6) * this.buffs.vehicleSpeedMult;
+        const droneTripsPerSec = droneSpeed / 10.0;
+        total += this.droneCount * droneTripsPerSec * 2 * avgCropVal * deliveryMult;
+      }
+    }
+
+    return total;
   }
 
   // -------------------------------------------------------------------------
@@ -855,7 +905,7 @@ export class AutomationSystem {
       if (t !== 'automation_machine' && t !== 'landmark') continue;
 
       const rate = pad.config.baseIncomePerSec * 0.1 * facilityLevelMult(pad.level) *
-        b.automationSpeedMult * b.vehicleSpeedMult * b.globalIncomeMult * this.wallEfficiencyMult;
+        b.automationSpeedMult * b.vehicleSpeedMult * b.globalIncomeMult * this.wallEfficiencyMult * this.feverMult;
       this.facilityAcc[i] = (this.facilityAcc[i] ?? 0) + rate * dt;
       this.facilityTimer[i] = (this.facilityTimer[i] ?? 0) + dt * this.wallEfficiencyMult;
       if ((this.facilityTimer[i] ?? 0) >= 1.8 && (this.facilityAcc[i] ?? 0) >= 1) {
@@ -890,7 +940,8 @@ export class AutomationSystem {
         facilityLevelMult(pad.level) *
         b.vehicleSpeedMult *
         b.globalIncomeMult *
-        this.wallEfficiencyMult;
+        this.wallEfficiencyMult *
+        this.feverMult;
       v.acc += rate * dt;
       const sp = b.vehicleSpeedMult * this.wallEfficiencyMult;
 
