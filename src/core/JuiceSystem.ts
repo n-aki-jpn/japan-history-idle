@@ -96,6 +96,62 @@ export class JuiceSystem {
     });
   }
 
+  /** 歴史の壁発生時の警告SE（ドラマチックな2連警鐘・太鼓＋強ハプティクス） */
+  public playWallWarning(): void {
+    this.haptic('heavy');
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state !== 'running') return;
+
+    // 2連の重い太鼓ドン＋不穏な低〜中音警告チャイム
+    for (let i = 0; i < 2; i++) {
+      const offset = i * 0.22;
+      this.playScheduledTone(145, 58, offset, 0.2, 'sine', 0.18);
+      this.playScheduledTone(440, 392, offset, 0.19, 'sawtooth', 0.08);
+      this.playScheduledTone(622.25, 587.33, offset + 0.02, 0.17, 'triangle', 0.1);
+    }
+  }
+
+  /** 時代進化連打タップ音（ステップ進行に応じて音階と和音が上昇、最終ステップでHeavy振動） */
+  public playEvolutionTap(step: number, total: number): void {
+    const safeTotal = Math.max(1, total);
+    const clampedStep = Math.max(1, Math.min(safeTotal, step));
+    this.haptic(clampedStep >= safeTotal ? 'heavy' : 'medium');
+
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state !== 'running') return;
+
+    const progress = (clampedStep - 1) / Math.max(1, safeTotal - 1);
+    // ペンタトニック基音を段階的に上昇させる
+    const baseFreq = 392.0 * Math.pow(2, progress * 0.75);
+    this.playScheduledTone(baseFreq, baseFreq * 1.04, 0, 0.18, 'triangle', 0.14);
+    this.playScheduledTone(baseFreq * 1.25, baseFreq * 1.28, 0.015, 0.18, 'sine', 0.11);
+    this.playScheduledTone(baseFreq * 1.5, baseFreq * 1.55, 0.03, 0.2, 'triangle', 0.1);
+  }
+
+  /** 時代進化完了の壮大な6音ペンタトニックファンファーレ */
+  public playEraEvolutionComplete(): void {
+    this.haptic('heavy');
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state !== 'running') return;
+
+    // 壮大な6音和風ペンタトニック（D5 - E5 - G5 - A5 - B5 - D6）＋締めの和音
+    const notes = [587.33, 659.25, 783.99, 880.0, 987.77, 1174.66];
+    notes.forEach((freq, idx) => {
+      const startOffset = idx * 0.065;
+      const isLast = idx === notes.length - 1;
+      this.playScheduledTone(
+        freq,
+        freq * 1.015,
+        startOffset,
+        isLast ? 0.45 : 0.24,
+        'triangle',
+        isLast ? 0.16 : 0.13
+      );
+    });
+    // 重厚な低音ルート和音
+    this.playScheduledTone(293.66, 293.66, 0.32, 0.48, 'sine', 0.13);
+  }
+
   private playTone(
     startFreq: number,
     endFreq: number,

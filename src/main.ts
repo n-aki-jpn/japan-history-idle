@@ -7,6 +7,7 @@ import { ALL_ERAS, TILE_SIZE } from './data/eras';
 import { PlayerController } from './entities/Player';
 import { VirtualJoystick } from './input/VirtualJoystick';
 import { HudController, type UpgradeRowData } from './ui/HudController';
+import { EvolutionDramaModal, type DramaStep } from './ui/EvolutionDramaModal';
 import type { EraConfig } from './types/game';
 import {
   AutomationSystem,
@@ -16,6 +17,7 @@ import {
 } from './world/AutomationSystem';
 import { CurrencySystem } from './world/CurrencySystem';
 import { IslandWorld, type ExpansionPadRuntime } from './world/IslandWorld';
+import { WallBottleneckSystem } from './world/WallBottleneckSystem';
 
 interface GameDebugBridge {
   getSnapshot: () => {
@@ -36,6 +38,12 @@ interface GameDebugBridge {
     activeManagers: ManagerBadge[];
     aiAutoAvailable: boolean;
     aiAutoEnabled: boolean;
+    wallActive: boolean;
+    wallBottleneckId: string;
+    wallEfficiencyMult: number;
+    wallBannerVisible: boolean;
+    dramaStep: DramaStep;
+    dramaTaps: number;
     memoryGeometries: number;
     memoryTextures: number;
     visiblePads: { id: string; name: string; worldX: number; worldZ: number; remainingCost: number }[];
@@ -43,6 +51,7 @@ interface GameDebugBridge {
   addCurrency: (amount: number) => void;
   switchEra: (eraIndex: number) => void;
   unlockPlot: (plotId?: string) => string | null;
+  triggerWallNow: () => void;
 }
 
 declare global {
@@ -61,6 +70,7 @@ class JapanHistoryAutomationGame {
   private readonly isoCamera: IsoCameraController;
   private readonly juice = new JuiceSystem();
   private readonly hud: HudController;
+  private readonly dramaModal = new EvolutionDramaModal();
   private readonly joystick: VirtualJoystick;
 
   private currentEraIndex = 0;
@@ -69,11 +79,13 @@ class JapanHistoryAutomationGame {
   private world: IslandWorld;
   private currencySystem: CurrencySystem;
   private automation: AutomationSystem;
+  private wallSystem: WallBottleneckSystem;
 
   private currency = 0;
   private carryLevel = 1;
   private speedLevel = 1;
   private aiAutoEnabled = false;
+  private wallTriggeredInCurrentEra = false;
 
   private deliverCooldown = 0;
   private magnetCooldown = 0;
@@ -88,6 +100,8 @@ class JapanHistoryAutomationGame {
   private readonly tempVecA = new THREE.Vector3();
   private readonly managerBadgesScratch: ManagerBadge[] = [];
   private readonly upgradeRowsScratch: UpgradeRowData[] = [];
+  private readonly checkWallBlocked = (x: number, z: number): boolean =>
+    this.wallSystem.isBlockingWorkerAt(x, z);
 
   constructor() {
     const canvasEl = document.getElementById('game-canvas');
@@ -153,10 +167,30 @@ class JapanHistoryAutomationGame {
       },
       onEvolveEra: () => {
         this.juice.unlockAudio();
+        if (this.dramaModal.isOpen()) return;
+        const currentEra = this.getCurrentEra();
         const nextIdx = this.currentEraIndex + 1;
-        if (nextIdx < ALL_ERAS.length) {
-          this.switchEra(nextIdx);
-        }
+        const nextEra = ALL_ERAS[nextIdx];
+        if (!nextEra) return;
+
+        this.joystick.reset();
+        this.hud.closeUpgradeModal();
+
+        this.dramaModal.startDrama(currentEra, nextEra, {
+          onTap: (tap, req) => {
+            this.isoCamera.triggerShake(0.18, 0.16);
+            this.juice.playEvolutionTap(tap, req);
+            this.wallSystem.triggerWavePulse(tap, req);
+          },
+          onSwapEra: () => {
+            this.dramaModal.hideWallBanner();
+            this.switchEra(nextIdx, true);
+            this.juice.playEraEvolutionComplete();
+          },
+          onComplete: () => {
+            this.joystick.reset();
+          },
+        });
       },
       onQuestTap: () => {
         this.juice.unlockAudio();
@@ -186,13 +220,15 @@ class JapanHistoryAutomationGame {
     this.world = new IslandWorld(era, this.palette);
     this.currencySystem = new CurrencySystem(this.palette, era, TILE_SIZE * 1, TILE_SIZE * 1);
     this.automation = new AutomationSystem(era, this.palette, this.world, this.currencySystem);
+    this.wallSystem = new WallBottleneckSystem(era, this.palette);
 
     this.scene.add(
       this.player.group,
       this.player.cargoInstancedMesh,
       this.world.rootGroup,
       this.currencySystem.group,
-      this.automation.group
+      this.automation.group,
+      this.wallSystem.group
     );
     this.hud.applyEraTheme(era);
 
@@ -211,11 +247,12 @@ class JapanHistoryAutomationGame {
    * 時代進化：旧時代のメッシュ・マテリアル・テクスチャを100% dispose() して
    * 新時代の建物・地形・通貨・衣装へ完全刷新する（旧新を混ぜない）
    */
-  public switchEra(nextIndex: number): void {
+  public switchEra(nextIndex: number, fromDrama = false): void {
     const targetEra = ALL_ERAS[nextIndex];
     if (!targetEra) return;
 
     this.hud.closeUpgradeModal();
+    this.dramaModal.hideWallBanner();
     this.joystick.reset();
 
     // 旧時代シーンオブジェクトの取り外しと完全破棄
@@ -224,8 +261,10 @@ class JapanHistoryAutomationGame {
       this.player.cargoInstancedMesh,
       this.world.rootGroup,
       this.currencySystem.group,
-      this.automation.group
+      this.automation.group,
+      this.wallSystem.group
     );
+    this.wallSystem.dispose();
     this.automation.dispose();
     this.world.dispose();
     this.currencySystem.dispose();
@@ -236,6 +275,7 @@ class JapanHistoryAutomationGame {
     this.currentEraIndex = nextIndex;
     this.currency = 0;
     this.aiAutoEnabled = false;
+    this.wallTriggeredInCurrentEra = false;
 
     this.palette = new ToonMaterialPalette();
     this.scene.background = new THREE.Color(targetEra.skyColor);
@@ -245,21 +285,36 @@ class JapanHistoryAutomationGame {
     this.world = new IslandWorld(targetEra, this.palette);
     this.currencySystem = new CurrencySystem(this.palette, targetEra, TILE_SIZE * 1, TILE_SIZE * 1);
     this.automation = new AutomationSystem(targetEra, this.palette, this.world, this.currencySystem);
+    this.wallSystem = new WallBottleneckSystem(targetEra, this.palette);
 
     this.scene.add(
       this.player.group,
       this.player.cargoInstancedMesh,
       this.world.rootGroup,
       this.currencySystem.group,
-      this.automation.group
+      this.automation.group,
+      this.wallSystem.group
     );
 
     this.hud.applyEraTheme(targetEra);
     this.hud.playEraFlash();
-    this.juice.playPlotUnlock();
+    if (!fromDrama) {
+      this.juice.playPlotUnlock();
+    }
     this.isoCamera.triggerShake(0.24, 0.3);
     this.syncCameraTerritoryZoom();
     this.hud.showTriviaToast(`✨ ${targetEra.name}へ突入！街並み・衣装・自動化が一新されました！`);
+  }
+
+  /** 歴史の壁（ボトルネック）を発生させ、警告バナー・効果音・カメラ振動を起動 */
+  private triggerWallEvent(): void {
+    if (this.wallTriggeredInCurrentEra) return;
+    const era = this.getCurrentEra();
+    this.wallTriggeredInCurrentEra = true;
+    this.wallSystem.activateWall();
+    this.dramaModal.showWallBanner(era);
+    this.juice.playWallWarning();
+    this.isoCamera.triggerShake(0.26, 0.35);
   }
 
   private readonly handleResize = (): void => {
@@ -284,10 +339,11 @@ class JapanHistoryAutomationGame {
   private updateGameplay(dt: number): void {
     const era = this.getCurrentEra();
 
-    // 1. ジョイスティック入力（モーダル表示中は移動を止める）
-    const input = this.hud.isUpgradeModalOpen()
-      ? { worldX: 0, worldZ: 0, magnitude: 0, active: false }
-      : this.joystick.getVector();
+    // 1. ジョイスティック入力（モーダル・時代進化ドラマ表示中は移動を止める）
+    const input =
+      this.hud.isUpgradeModalOpen() || this.dramaModal.isOpen()
+        ? { worldX: 0, worldZ: 0, magnitude: 0, active: false }
+        : this.joystick.getVector();
 
     this.player.update(
       dt,
@@ -439,18 +495,29 @@ class JapanHistoryAutomationGame {
       }
     }
 
-    // 6. 自動化システム＆令和 AI自動経営モード
+    // 6. 歴史の壁判定＆自動化システム＆令和 AI自動経営モード
+    const { unlockedCount } = this.world.getTerritoryMetrics();
+    const eraProgressRatio = era.plots.length > 0 ? unlockedCount / era.plots.length : 1;
+    if (
+      !this.wallTriggeredInCurrentEra &&
+      this.currentEraIndex < ALL_ERAS.length - 1 &&
+      eraProgressRatio >= era.wallEvent.triggerProgressRatio
+    ) {
+      this.triggerWallEvent();
+    }
+
+    this.automation.setWallState(this.wallSystem.getEfficiencyMultiplier(), this.checkWallBlocked);
     this.automation.update(dt, this.elapsedSec);
     if (this.aiAutoEnabled && this.automation.isAiAvailable()) {
       this.runAiAutoManagement(dt);
     }
 
-    // 7. ワールド・通貨・カメラ・HUD 更新
+    // 7. ワールド・ボトルネック・通貨・カメラ・HUD 更新
     this.world.update(dt, this.elapsedSec);
+    this.wallSystem.update(dt, this.elapsedSec);
     this.currencySystem.update(dt, this.player.position, this.elapsedSec);
     this.isoCamera.update(dt, this.player.position);
 
-    const { unlockedCount } = this.world.getTerritoryMetrics();
     const key = this.buildUpgradeRows(this.upgradeRowsScratch);
     if (this.hud.isUpgradeModalOpen()) {
       this.hud.syncUpgradeModal(this.upgradeRowsScratch, key, this.currency);
@@ -480,6 +547,7 @@ class JapanHistoryAutomationGame {
       aiAvailable: this.automation.isAiAvailable(),
       aiEnabled: this.aiAutoEnabled,
       nextEraName: nextEra ? nextEra.name : null,
+      evolveDecisionTitle: nextEra ? era.wallEvent.decisionTitle : null,
     });
   }
 
@@ -751,6 +819,12 @@ class JapanHistoryAutomationGame {
           activeManagers: [...this.managerBadgesScratch],
           aiAutoAvailable: this.automation.isAiAvailable(),
           aiAutoEnabled: this.aiAutoEnabled,
+          wallActive: this.wallSystem.isWallActive(),
+          wallBottleneckId: era.wallEvent.visualBottleneckId,
+          wallEfficiencyMult: this.wallSystem.getEfficiencyMultiplier(),
+          wallBannerVisible: this.dramaModal.isWallBannerVisible(),
+          dramaStep: this.dramaModal.getCurrentStep(),
+          dramaTaps: this.dramaModal.getCurrentTaps(),
           memoryGeometries: this.renderer.info.memory.geometries,
           memoryTextures: this.renderer.info.memory.textures,
           visiblePads: this.world.pads
@@ -777,6 +851,9 @@ class JapanHistoryAutomationGame {
         if (!target) return null;
         this.applyPadInvestment(target, target.remainingCost);
         return target.config.id;
+      },
+      triggerWallNow: () => {
+        this.triggerWallEvent();
       },
     };
   }

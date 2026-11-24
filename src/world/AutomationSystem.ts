@@ -98,6 +98,8 @@ export class AutomationSystem {
   private workerCount = 0;
   private droneCount = 0;
   private readonly workerBaseSpeed: number;
+  private wallEfficiencyMult = 1.0;
+  private isWallBlocked: ((x: number, z: number) => boolean) | null = null;
 
   private readonly workers: WorkerAgent[] = [];
   private readonly drones: DroneAgent[] = [];
@@ -545,12 +547,28 @@ export class AutomationSystem {
     return false;
   }
 
+  /** 歴史の壁による効率倍率と通行ブロック判定を設定する */
+  public setWallState(
+    efficiencyMult: number,
+    isBlockedFn: ((x: number, z: number) => boolean) | null
+  ): void {
+    this.wallEfficiencyMult = efficiencyMult;
+    this.isWallBlocked = isBlockedFn;
+  }
+
   /** 施設の自動収益（通貨/秒）を返す（UI表示用） */
   public getFacilityRate(pad: ExpansionPadRuntime): number {
     const t = pad.config.type;
     if (t !== 'automation_machine' && t !== 'landmark' && t !== 'transport') return 0;
     const speed = t === 'transport' ? this.buffs.vehicleSpeedMult : this.buffs.automationSpeedMult * this.buffs.vehicleSpeedMult;
-    return pad.config.baseIncomePerSec * 0.1 * facilityLevelMult(pad.level) * speed * this.buffs.globalIncomeMult;
+    return (
+      pad.config.baseIncomePerSec *
+      0.1 *
+      facilityLevelMult(pad.level) *
+      speed *
+      this.buffs.globalIncomeMult *
+      this.wallEfficiencyMult
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -640,6 +658,7 @@ export class AutomationSystem {
       }
 
       let moving = false;
+      let jammed = false;
       if (w.state === 0) {
         if (!w.target || w.target.growth < 0.99 || w.target.reservedBy !== w.id) {
           if (w.target && w.target.reservedBy === w.id) w.target.reservedBy = -1;
@@ -660,18 +679,45 @@ export class AutomationSystem {
           w.state = 1;
         }
       } else {
-        const rem = this.moveToward(w, hub.x, hub.z, speed, dt);
-        moving = true;
-        if (rem < 0.5) {
-          this.deliverToHub(w.x, 0.9, w.z, w.carryValue);
-          w.carry = 0;
-          w.carryValue = 0;
-          w.state = 0;
+        const dx = hub.x - w.x;
+        const dz = hub.z - w.z;
+        const d = Math.hypot(dx, dz);
+        const step = d > 1e-4 ? Math.min(d, speed * dt) : 0;
+        const nextX = d > 1e-4 ? w.x + (dx / d) * step : w.x;
+        const nextZ = d > 1e-4 ? w.z + (dz / d) * step : w.z;
+
+        if (this.isWallBlocked?.(nextX, nextZ)) {
+          // 関所ゲート前で立ち往生し、複数人がz方向に並んで渋滞する
+          jammed = true;
+          const queueRow = Math.floor(w.id / 4);
+          const queueCol = (w.id % 4) - 1.5;
+          const waitX = 0.46 - queueRow * 0.34;
+          const waitZ = 0.22 + queueCol * 0.34;
+          this.moveToward(w, waitX, waitZ, speed * 0.85, dt);
+          // ゲート・納品所側を向いて足踏み
+          const lookAngle = Math.atan2(hub.x - w.x, hub.z - w.z);
+          let diff = lookAngle - w.angle;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          w.angle += diff * Math.min(1, dt * 10);
+        } else {
+          const rem = this.moveToward(w, hub.x, hub.z, speed, dt);
+          moving = true;
+          if (rem < 0.5) {
+            this.deliverToHub(w.x, 0.9, w.z, w.carryValue);
+            w.carry = 0;
+            w.carryValue = 0;
+            w.state = 0;
+          }
         }
       }
 
-      w.phase += dt * (moving ? 10 : 2);
-      const bob = moving ? Math.abs(Math.sin(w.phase)) * 0.07 : 0;
+      w.phase += dt * (jammed ? 18 : moving ? 10 : 2);
+      const bob = jammed
+        ? Math.abs(Math.sin(w.phase)) * 0.11
+        : moving
+          ? Math.abs(Math.sin(w.phase)) * 0.07
+          : 0;
       w.group.position.set(w.x, bob, w.z);
       w.group.rotation.y = w.angle;
 
@@ -809,9 +855,9 @@ export class AutomationSystem {
       if (t !== 'automation_machine' && t !== 'landmark') continue;
 
       const rate = pad.config.baseIncomePerSec * 0.1 * facilityLevelMult(pad.level) *
-        b.automationSpeedMult * b.vehicleSpeedMult * b.globalIncomeMult;
+        b.automationSpeedMult * b.vehicleSpeedMult * b.globalIncomeMult * this.wallEfficiencyMult;
       this.facilityAcc[i] = (this.facilityAcc[i] ?? 0) + rate * dt;
-      this.facilityTimer[i] = (this.facilityTimer[i] ?? 0) + dt;
+      this.facilityTimer[i] = (this.facilityTimer[i] ?? 0) + dt * this.wallEfficiencyMult;
       if ((this.facilityTimer[i] ?? 0) >= 1.8 && (this.facilityAcc[i] ?? 0) >= 1) {
         const n = Math.floor(this.facilityAcc[i] ?? 0);
         this.facilityAcc[i] = (this.facilityAcc[i] ?? 0) - n;
@@ -838,9 +884,15 @@ export class AutomationSystem {
       }
       if (!on) continue;
 
-      const rate = pad.config.baseIncomePerSec * 0.1 * facilityLevelMult(pad.level) * b.vehicleSpeedMult * b.globalIncomeMult;
+      const rate =
+        pad.config.baseIncomePerSec *
+        0.1 *
+        facilityLevelMult(pad.level) *
+        b.vehicleSpeedMult *
+        b.globalIncomeMult *
+        this.wallEfficiencyMult;
       v.acc += rate * dt;
-      const sp = b.vehicleSpeedMult;
+      const sp = b.vehicleSpeedMult * this.wallEfficiencyMult;
 
       if (v.kind === 'canoe') {
         v.clock += dt * 0.28 * sp;

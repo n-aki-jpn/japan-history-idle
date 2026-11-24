@@ -249,6 +249,7 @@ export class HudController {
     aiAvailable: boolean;
     aiEnabled: boolean;
     nextEraName: string | null;
+    evolveDecisionTitle?: string | null;
   }): void {
     const {
       eraIndex,
@@ -263,6 +264,7 @@ export class HudController {
       aiAvailable,
       aiEnabled,
       nextEraName,
+      evolveDecisionTitle,
     } = params;
 
     if (currency !== this.lastCurrency) {
@@ -335,7 +337,12 @@ export class HudController {
     }
 
     // 時代進化ボタン（開拓率70%以上で出現）
-    const evolveText = ratio >= 0.7 && nextEraName ? `⚡ ${nextEraName}へ進む！` : '';
+    let evolveText = '';
+    if (ratio >= 0.7 && nextEraName) {
+      evolveText = evolveDecisionTitle
+        ? `⚡ 時代進化！【${evolveDecisionTitle}】`
+        : `⚡ ${nextEraName}へ進む！`;
+    }
     if (evolveText !== this.lastEvolveText) {
       this.lastEvolveText = evolveText;
       if (evolveText) {
