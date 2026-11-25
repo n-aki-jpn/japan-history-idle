@@ -192,7 +192,7 @@ export class WallBottleneckSystem {
 
     if (this.bottleneckId === 'edo_black_ship' && this.shipGroup) {
       this.shipGlideProgress = 0;
-      this.shipGroup.position.set(-4.4, -0.22, -11.5);
+      this.shipGroup.position.set(-12.0, -0.22, -25.5);
       this.shipGroup.scale.setScalar(0.15);
     } else {
       this.bottleneckGroup.scale.setScalar(0.01);
@@ -212,14 +212,14 @@ export class WallBottleneckSystem {
     return 1.0;
   }
 
-  /** 関所ゲートによるNPC・ワーカーの通行ブロック判定 */
+  /** 関所ゲートによるNPC・ワーカーの通行ブロック判定（交換所(0,0)〜通貨置き場(0,2)の中央南通り z=2.6） */
   public isBlockingWorkerAt(worldX: number, worldZ: number): boolean {
     return (
       this.wallActive &&
       this.bottleneckId === 'jomon_sekisho_jam' &&
-      worldX > 0.52 &&
-      worldX < 1.48 &&
-      Math.abs(worldZ - 0.22) < 1.15
+      Math.abs(worldX) < 1.15 &&
+      worldZ > 2.12 &&
+      worldZ < 3.08
     );
   }
 
@@ -372,7 +372,7 @@ export class WallBottleneckSystem {
     const lanternCapMat = this.palette.toon('wall_sekisho_lantern_cap', 0x222026);
     const ropeMat = this.palette.toon('wall_sekisho_rope', 0xa67c37);
 
-    // 1. 倉庫 (2.6, 0, -0.3) 周囲に溢れ散乱した米俵（InstancedMesh）
+    // 1. 通貨置き場 (0, 5.2) と関所 (0, 2.6) の脇の広場 (1.95, 0, 3.65) に溢れ散乱した米俵（InstancedMesh）
     const baleGeo = this.trackGeo(new THREE.CylinderGeometry(0.18, 0.18, 0.44, 10));
     baleGeo.rotateZ(Math.PI / 2);
     const baleMat = this.palette.toon('wall_overflow_bale', 0xeec45e);
@@ -404,8 +404,8 @@ export class WallBottleneckSystem {
       new THREE.InstancedMesh(baleGeo, baleMat, baleOffsets.length)
     );
     baleMesh.castShadow = true;
-    const granaryCenterX = 2.6;
-    const granaryCenterZ = -0.3;
+    const granaryCenterX = 1.95;
+    const granaryCenterZ = 3.65;
     for (let i = 0; i < baleOffsets.length; i++) {
       const b = baleOffsets[i];
       if (!b) continue;
@@ -418,9 +418,10 @@ export class WallBottleneckSystem {
     baleMesh.instanceMatrix.needsUpdate = true;
     this.bottleneckGroup.add(baleMesh);
 
-    // 2. 道路 (1.05, 0, 0.22) を塞ぐ木製・関所ゲート
+    // 2. 交換所 (0,0) と通貨置き場 (0,5.2) を結ぶ中央南通り (0, 0, 2.6) を塞ぐ木製・関所ゲート
     const gateGroup = new THREE.Group();
-    gateGroup.position.set(1.05, 0, 0.22);
+    gateGroup.position.set(0.0, 0, 2.6);
+    gateGroup.rotation.y = -Math.PI / 2;
 
     const postGeo = this.trackGeo(new THREE.BoxGeometry(0.18, 1.65, 0.18));
     const baseStoneGeo = this.trackGeo(new THREE.BoxGeometry(0.32, 0.22, 0.32));
@@ -508,8 +509,8 @@ export class WallBottleneckSystem {
     this.bottleneckGroup.add(gateGroup);
 
     // 3. 上下に揺れる3D吹き出しスプライト
-    this.addSpeechBubble('🚧 関所で通れない！', '#ff5252', 1.05, 2.42, 0.22, 0.0, 2.9, 0.84);
-    this.addSpeechBubble('💦 米が重すぎる！', '#ff9800', 2.6, 2.05, -0.3, 1.7, 2.75, 0.82);
+    this.addSpeechBubble('🚧 関所で通れない！', '#ff5252', 0.0, 2.55, 2.6, 0.0, 3.5, 1.02);
+    this.addSpeechBubble('💦 米が重すぎる！', '#ff9800', 1.95, 2.15, 3.65, 1.7, 3.3, 0.98);
   }
 
   private updateJomonLanterns(elapsedSec: number): void {
@@ -540,9 +541,9 @@ export class WallBottleneckSystem {
     });
 
     const ship = new THREE.Group();
-    ship.position.set(-4.4, -0.22, -11.5);
-    // アイソメ視点（390×844縦画面）で横姿と両吹き出しが画面右端に切れず映える北西海配置
-    ship.rotation.y = -0.14;
+    ship.position.set(-12.0, -0.22, -25.5);
+    // 15×15江戸浮島の北西沖に劇的に横付けし、両吹き出しが映える配置
+    ship.rotation.y = -0.22;
     this.shipGroup = ship;
 
     // 主船体（漆黒ハル）
@@ -700,18 +701,18 @@ export class WallBottleneckSystem {
     wake.position.set(0, -0.18, 0);
     ship.add(wake);
 
-    // 黒船と連動して揺れる吹き出しスプライト（船体グループに同梱、390px幅内に収める）
-    this.addSpeechBubbleTo(ship, '🚢 黒船来航！', '#ff4d4d', -0.4, 5.2, 0.0, 0.0, 3.2, 0.92);
+    // 黒船と連動して揺れる吹き出しスプライト（船体グループに同梱、15×15島沖から視認しやすいサイズ）
+    this.addSpeechBubbleTo(ship, '🚢 黒船来航！', '#ff4d4d', -0.4, 5.45, 0.0, 0.0, 3.9, 1.12);
     this.addSpeechBubbleTo(
       ship,
       '💦 人力と帆船じゃ太刀打ちできない！',
       '#ff9800',
       0.1,
-      4.12,
+      4.25,
       0.2,
       1.6,
-      4.1,
-      0.9
+      4.9,
+      1.08
     );
 
     this.bottleneckGroup.add(ship);
@@ -752,13 +753,13 @@ export class WallBottleneckSystem {
     const ship = this.shipGroup;
     if (!ship) return;
 
-    // z = -11.5 から -7.4 へ滑らかに接近し、不気味に上下揺動する
+    // (-12, -0.22, -25.5) から (-7.5, -0.22, -22.5) へ滑らかに接近し、不気味に上下揺動する
     if (this.shipGlideProgress < 1) {
       this.shipGlideProgress = Math.min(1, this.shipGlideProgress + dt * 0.68);
     }
     const ease = 1 - Math.pow(1 - this.shipGlideProgress, 2.5);
-    const baseZ = THREE.MathUtils.lerp(-11.5, -7.4, ease);
-    ship.position.z = baseZ;
+    ship.position.x = THREE.MathUtils.lerp(-12.0, -7.5, ease);
+    ship.position.z = THREE.MathUtils.lerp(-25.5, -22.5, ease);
     ship.position.y = -0.22 + Math.sin(elapsedSec * 2.1) * 0.11;
     ship.rotation.z = Math.sin(elapsedSec * 1.6) * 0.035;
     ship.rotation.x = Math.cos(elapsedSec * 1.9) * 0.025;
@@ -812,10 +813,10 @@ export class WallBottleneckSystem {
     this.meijiSmogMesh.frustumCulled = false;
 
     const plumeCenters: ReadonlyArray<readonly [number, number, number]> = [
-      [-4.6, 1.3, -0.2],
-      [-2.2, 1.1, 0.3],
-      [-0.2, 1.2, -0.4],
-      [1.1, 1.25, 0.25],
+      [-6.2, 1.35, -1.4],
+      [-2.8, 1.25, 2.2],
+      [2.8, 1.35, -1.8],
+      [6.2, 1.3, 1.6],
     ];
     for (let i = 0; i < smogCount; i++) {
       const c = plumeCenters[i % plumeCenters.length] ?? [-1.5, 1.2, 0];
@@ -865,8 +866,8 @@ export class WallBottleneckSystem {
       new THREE.InstancedMesh(crateGeo, crateMat, crateOffsets.length)
     );
     crateMesh.castShadow = true;
-    const baseCrateX = 1.2;
-    const baseCrateZ = 0.2;
+    const baseCrateX = 1.45;
+    const baseCrateZ = 2.6;
     for (let i = 0; i < crateOffsets.length; i++) {
       const cr = crateOffsets[i];
       if (!cr) continue;
@@ -879,23 +880,23 @@ export class WallBottleneckSystem {
     crateMesh.instanceMatrix.needsUpdate = true;
     this.bottleneckGroup.add(crateMesh);
 
-    // 未検品クレートの横に赤い注意テープ支柱＋脈動する警告ビーコン
+    // 17×17明治中央工業広場 (0, 0, 2.6) に赤い注意テープ支柱＋脈動する警告ビーコン
     const poleMat = this.palette.toon('wall_meiji_beacon_pole', 0x333742);
     const poleGeo = this.trackGeo(new THREE.CylinderGeometry(0.06, 0.09, 1.75, 8));
     const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.position.set(0.55, 0.875, 0.65);
+    pole.position.set(0, 0.875, 2.6);
     pole.castShadow = true;
     this.bottleneckGroup.add(pole);
 
     const beaconCapGeo = this.trackGeo(new THREE.CylinderGeometry(0.16, 0.18, 0.1, 12));
     const beaconCap = new THREE.Mesh(beaconCapGeo, poleMat);
-    beaconCap.position.set(0.55, 1.76, 0.65);
+    beaconCap.position.set(0, 1.76, 2.6);
     this.bottleneckGroup.add(beaconCap);
 
     const domeGeo = this.trackGeo(new THREE.SphereGeometry(0.18, 12, 10));
     const domeMat = this.palette.toon('wall_meiji_beacon_red', 0xff2b2b, 0xff1111, 1.0);
     this.beaconDomeMesh = new THREE.Mesh(domeGeo, domeMat);
-    this.beaconDomeMesh.position.set(0.55, 1.9, 0.65);
+    this.beaconDomeMesh.position.set(0, 1.9, 2.6);
     this.bottleneckGroup.add(this.beaconDomeMesh);
 
     const haloGeo = this.trackGeo(new THREE.SphereGeometry(0.32, 12, 10));
@@ -908,7 +909,7 @@ export class WallBottleneckSystem {
       })
     );
     this.beaconHaloMesh = new THREE.Mesh(haloGeo, this.beaconHaloMat);
-    this.beaconHaloMesh.position.set(0.55, 1.9, 0.65);
+    this.beaconHaloMesh.position.set(0, 1.9, 2.6);
     this.bottleneckGroup.add(this.beaconHaloMesh);
 
     const warnRingGeo = this.trackGeo(new THREE.RingGeometry(0.55, 0.72, 32));
@@ -923,12 +924,12 @@ export class WallBottleneckSystem {
       })
     );
     this.beaconRingMesh = new THREE.Mesh(warnRingGeo, this.beaconRingMat);
-    this.beaconRingMesh.position.set(1.2, 0.04, 0.2);
+    this.beaconRingMesh.position.set(0, 0.04, 2.6);
     this.bottleneckGroup.add(this.beaconRingMesh);
 
-    // 3. 上下に揺れる3D吹き出しスプライト
-    this.addSpeechBubble('🏭 手作業と石炭じゃ限界だ！', '#ff7043', -1.8, 3.65, -0.2, 0.0, 4.1, 0.92);
-    this.addSpeechBubble('💦 過労パンク寸前！', '#ff3b30', 1.2, 2.7, 0.2, 1.8, 3.2, 0.88);
+    // 3. 上下に揺れる3D吹き出しスプライト（17×17中央工業広場を囲む見やすい配置）
+    this.addSpeechBubble('🏭 手作業と石炭じゃ限界だ！', '#ff7043', -2.8, 3.85, 0.8, 0.0, 4.5, 1.02);
+    this.addSpeechBubble('💦 過労パンク寸前！', '#ff3b30', 0.45, 3.05, 2.6, 1.8, 3.6, 0.96);
   }
 
   private updateMeijiSmog(dt: number, elapsedSec: number): void {

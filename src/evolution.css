@@ -10,14 +10,14 @@
   width: 100%;
   max-width: 370px;
   margin-top: 6px;
-  padding: 6px 10px;
-  border-radius: 12px;
-  border: 1.5px solid #ffd15c;
-  background: linear-gradient(135deg, rgba(145, 22, 22, 0.94) 0%, rgba(194, 62, 18, 0.92) 100%);
+  padding: 8px 12px;
+  border-radius: 13px;
+  border: 2px solid #ffd15c;
+  background: linear-gradient(135deg, rgba(145, 22, 22, 0.95) 0%, rgba(194, 62, 18, 0.94) 100%);
   box-shadow: 0 0 14px rgba(255, 196, 64, 0.55), 0 4px 12px rgba(0, 0, 0, 0.36);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   animation: wall-banner-glow 1.25s ease-in-out infinite;
 }
 
@@ -26,18 +26,18 @@
 }
 
 .wall-warning-title {
-  font-size: 0.78rem;
+  font-size: 16px;
   font-weight: 900;
-  line-height: 1.25;
+  line-height: 1.35;
   color: #ffe38a;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
   overflow-wrap: anywhere;
 }
 
 .wall-warning-sub {
-  font-size: 0.65rem;
+  font-size: 15px;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.4;
   color: #fff6e8;
   overflow-wrap: anywhere;
 }
@@ -187,11 +187,11 @@
 
 .drama-cause-box {
   margin: 0;
-  padding: 11px 12px;
+  padding: 12px 13px;
   border-radius: 13px;
-  background: rgba(0, 0, 0, 0.28);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  font-size: 0.86rem;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  font-size: 15.5px;
   font-weight: 700;
   line-height: 1.55;
   color: #f4f8fc;
@@ -374,10 +374,10 @@
 
 .drama-one-line-cause {
   margin: 0;
-  font-size: 0.75rem;
+  font-size: 15px;
   font-weight: 700;
-  line-height: 1.38;
-  color: #dce9f5;
+  line-height: 1.45;
+  color: #e4effa;
   overflow-wrap: anywhere;
 }
 

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
 import { TILE_SIZE } from '../data/eras';
-import type { EraConfig, PlotConfig } from '../types/game';
+import { ITEM_DEFS } from '../data/items';
+import type { EraConfig, ItemId, MaterialCostItem, PlotConfig, StarterTileKind } from '../types/game';
 import {
   buildPlotFacility,
   buildStarterProps,
@@ -30,7 +31,12 @@ export interface ExpansionPadRuntime {
   config: PlotConfig;
   worldX: number;
   worldZ: number;
+  totalCurrencyCost: number;
   remainingCost: number;
+  inFlightCost: number;
+  requiredMaterials: MaterialCostItem[];
+  remainingMaterials: Record<string, number>;
+  inFlightMaterials: Record<string, number>;
   unlocked: boolean;
   visible: boolean;
   level: number;
@@ -57,7 +63,64 @@ interface BurstParticle {
   maxLife: number;
 }
 
-type SurfaceStyle = 'ground' | 'paddy' | 'stone';
+type SurfaceStyle =
+  | 'ground'
+  | 'paddy'
+  | 'stone'
+  | 'meadow'
+  | 'forest'
+  | 'plaza_dirt'
+  | 'yard_dirt'
+  | 'edo_stone_road'
+  | 'edo_tatami_sand'
+  | 'edo_mine_earth'
+  | 'edo_quarry_slate'
+  | 'edo_pier_timber'
+  | 'edo_workyard'
+  | 'meiji_terracotta_brick'
+  | 'meiji_cobblestone'
+  | 'meiji_mulberry_green'
+  | 'meiji_coal_slate'
+  | 'meiji_industrial_gravel'
+  | 'reiwa_cyber_slate'
+  | 'reiwa_neon_road'
+  | 'reiwa_crystal_basin'
+  | 'reiwa_solar_floor'
+  | 'reiwa_cleanroom_plaza';
+
+/** 縄文13×13マップのゾーン色分けカラー定数 */
+const JOMON_SURFACE_COLORS: Record<'meadow' | 'forest' | 'plaza_dirt' | 'yard_dirt', number> = {
+  meadow: 0x78c850,
+  forest: 0x3f8244,
+  plaza_dirt: 0xe0c088,
+  yard_dirt: 0xd2ae78,
+};
+
+/** 江戸・明治・令和の時代別ゾーン上面カラー定数（旧時代と一切混在させない100%固有パレット） */
+const ERA234_SURFACE_COLORS: Record<
+  Exclude<SurfaceStyle, 'ground' | 'paddy' | 'stone' | 'meadow' | 'forest' | 'plaza_dirt' | 'yard_dirt'>,
+  number
+> = {
+  // 江戸：石畳・砂利広場・鉄山赤土・スレート採石場・木造桟橋・工房土間
+  edo_stone_road: 0xb9b4a8,
+  edo_tatami_sand: 0xd9cbb0,
+  edo_mine_earth: 0x7c5a44,
+  edo_quarry_slate: 0x89929c,
+  edo_pier_timber: 0x9c6e42,
+  edo_workyard: 0x9a8c7a,
+  // 明治：赤レンガ・石畳・桑畑グリーン・炭鉱ダークスレート・工業砂利
+  meiji_terracotta_brick: 0xb35c49,
+  meiji_cobblestone: 0x948980,
+  meiji_mulberry_green: 0x5c9c4e,
+  meiji_coal_slate: 0x454b54,
+  meiji_industrial_gravel: 0x7e7670,
+  // 令和：ダークサイバースレート・ネオン道路・クリスタル鉱床・ソーラー床・クリーンルームプラザ
+  reiwa_cyber_slate: 0x2d3b4d,
+  reiwa_neon_road: 0x1d293a,
+  reiwa_crystal_basin: 0x2a4566,
+  reiwa_solar_floor: 0x203a52,
+  reiwa_cleanroom_plaza: 0x455a73,
+};
 
 /**
  * 時代別の浮島ワールド管理
@@ -82,12 +145,16 @@ export class IslandWorld {
 
   public readonly deliveryZonePos = new THREE.Vector3(TILE_SIZE * 0.82, 0.05, 0.22);
   public readonly granaryTargetPos = new THREE.Vector3(TILE_SIZE * 1.12, 0.85, -0.22);
+  public readonly upgradeTentPos = new THREE.Vector3();
   private hubGroup: THREE.Group | null = null;
   private granaryBounceTimer = 0;
   private deliveryRingMesh: THREE.Mesh | null = null;
+  private upgradeRingMesh: THREE.Mesh | null = null;
+  private upgradeTentAffordable = false;
   private flameMesh: THREE.Mesh | null = null;
   private readonly flameBaseScale = new THREE.Vector3(1, 1, 1);
 
+  private readonly starterBaseInstancedMeshes: THREE.InstancedMesh[] = [];
   private readonly ambientFxMesh: THREE.InstancedMesh;
   private readonly waterfallDropsMesh: THREE.InstancedMesh;
   private readonly burstParticlesMesh: THREE.InstancedMesh;
@@ -96,6 +163,14 @@ export class IslandWorld {
 
   private readonly dummy = new THREE.Object3D();
   private readonly hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+
+  // 滝しぶき・環境パーティクルの基準位置（時代ごとの初期タイル座標から動的取得）
+  private readonly hasWaterfallTile: boolean;
+  private readonly waterfallOriginX: number;
+  private readonly waterfallEdgeZ: number;
+  private readonly hasSakuraTile: boolean;
+  private readonly ambientOriginX: number;
+  private readonly ambientOriginZ: number;
 
   constructor(era: EraConfig, palette: ToonMaterialPalette) {
     this.era = era;
@@ -111,15 +186,26 @@ export class IslandWorld {
       swingers: [],
     };
 
+    const wfTile = era.starterTiles.find((t) => t.kind === 'waterfall');
+    this.hasWaterfallTile = Boolean(wfTile);
+    this.waterfallOriginX = wfTile ? wfTile.gridX * TILE_SIZE : 0;
+    this.waterfallEdgeZ = wfTile ? wfTile.gridY * TILE_SIZE + TILE_SIZE * 0.52 : TILE_SIZE * 1.52;
+
+    const sakuraTile = era.starterTiles.find((t) => t.kind === 'sakura');
+    this.hasSakuraTile = Boolean(sakuraTile);
+    this.ambientOriginX = sakuraTile ? sakuraTile.gridX * TILE_SIZE : 0;
+    this.ambientOriginZ = sakuraTile ? sakuraTile.gridY * TILE_SIZE : -TILE_SIZE;
+
     this.buildOceanEnvironment();
     this.buildStarterIsland();
     this.buildExpansionPads();
 
-    // 環境パーティクル（桜吹雪／火の粉／データ粒）
+    // 環境パーティクル（桜吹雪／火の粉／データ粒。桜タイルがない時代では非表示）
     const petalGeo = this.cachedGeo('petal', () => new THREE.PlaneGeometry(0.13, 0.09));
     const petalMat = palette.basic('ambient_fx', { color: era.ambientFxColor, side: THREE.DoubleSide });
     this.ambientFxMesh = new THREE.InstancedMesh(petalGeo, petalMat, 24);
     this.ambientFxMesh.frustumCulled = false;
+    this.ambientFxMesh.visible = this.hasSakuraTile;
     this.rootGroup.add(this.ambientFxMesh);
 
     // 滝しぶき
@@ -127,6 +213,7 @@ export class IslandWorld {
     const dropMat = palette.basic('waterfall_foam', { color: 0xe8fbff, transparent: true, opacity: 0.88 });
     this.waterfallDropsMesh = new THREE.InstancedMesh(dropGeo, dropMat, 22);
     this.waterfallDropsMesh.frustumCulled = false;
+    this.waterfallDropsMesh.visible = this.hasWaterfallTile;
     this.rootGroup.add(this.waterfallDropsMesh);
 
     // 領地解放時の祝福パーティクル
@@ -155,8 +242,8 @@ export class IslandWorld {
 
   /** 海面と波紋リングの構築 */
   private buildOceanEnvironment(): void {
-    const seaGeo = this.cachedGeo('sea', () => {
-      const g = new THREE.PlaneGeometry(120, 120);
+    const seaGeo = this.cachedGeo('sea_260', () => {
+      const g = new THREE.PlaneGeometry(260, 260);
       g.rotateX(-Math.PI / 2);
       return g;
     });
@@ -172,9 +259,10 @@ export class IslandWorld {
       opacity: 0.35,
       depthWrite: false,
     });
+    const baseRadius = (this.era.mapHalfExtentTiles + 1.8) * TILE_SIZE;
     for (let i = 0; i < 2; i++) {
-      const ringGeo = this.cachedGeo(`foam_${i}`, () => {
-        const g = new THREE.RingGeometry(4.3 + i * 1.1, 4.46 + i * 1.1, 40);
+      const ringGeo = this.cachedGeo(`foam_${this.era.id}_${i}`, () => {
+        const g = new THREE.RingGeometry(baseRadius + i * 1.1, baseRadius + 0.16 + i * 1.1, 48);
         g.rotateX(-Math.PI / 2);
         return g;
       });
@@ -185,15 +273,166 @@ export class IslandWorld {
     }
   }
 
-  /** 初期 3×3 浮島の生成（時代別アセット） */
+  /** 初期タイルのサーフェス色種別を判定（全4時代で100%固有のゾーン色分け） */
+  private getStarterSurfaceStyle(kind: StarterTileKind): SurfaceStyle {
+    if (this.era.id === 'jomon') {
+      switch (kind) {
+        case 'hunting_ground':
+          return 'meadow';
+        case 'logging_grove':
+          return 'forest';
+        case 'plaza':
+        case 'trading_post':
+        case 'currency_pad':
+        case 'dirt_road':
+        case 'upgrade_tent':
+          return 'plaza_dirt';
+        case 'campfire_processor':
+        case 'sawmill_processor':
+          return 'yard_dirt';
+        default:
+          return 'ground';
+      }
+    }
+    if (this.era.id === 'edo') {
+      switch (kind) {
+        case 'edo_road':
+          return 'edo_stone_road';
+        case 'edo_pier':
+          return 'edo_pier_timber';
+        case 'edo_mine':
+          return 'edo_mine_earth';
+        case 'edo_quarry':
+          return 'edo_quarry_slate';
+        case 'edo_forge':
+        case 'edo_kiln':
+          return 'edo_workyard';
+        case 'edo_sushi':
+        case 'plaza':
+        case 'currency_pad':
+        case 'upgrade_tent':
+          return 'edo_tatami_sand';
+        default:
+          return 'ground';
+      }
+    }
+    if (this.era.id === 'meiji') {
+      switch (kind) {
+        case 'meiji_mulberry':
+          return 'meiji_mulberry_green';
+        case 'meiji_coal':
+          return 'meiji_coal_slate';
+        case 'meiji_iron':
+        case 'meiji_furnace':
+        case 'meiji_station':
+          return 'meiji_industrial_gravel';
+        case 'meiji_mill':
+        case 'meiji_bank':
+        case 'upgrade_tent':
+          return 'meiji_terracotta_brick';
+        case 'meiji_road':
+        case 'plaza':
+        case 'currency_pad':
+          return 'meiji_cobblestone';
+        default:
+          return 'ground';
+      }
+    }
+    if (this.era.id === 'reiwa') {
+      switch (kind) {
+        case 'reiwa_metal':
+          return 'reiwa_crystal_basin';
+        case 'reiwa_energy':
+          return 'reiwa_solar_floor';
+        case 'reiwa_road':
+          return 'reiwa_neon_road';
+        case 'reiwa_semicon':
+        case 'reiwa_vending':
+        case 'reiwa_fab':
+        case 'upgrade_tent':
+          return 'reiwa_cleanroom_plaza';
+        case 'reiwa_robot':
+        case 'reiwa_station':
+        case 'plaza':
+        case 'currency_pad':
+          return 'reiwa_cyber_slate';
+        default:
+          return 'reiwa_cyber_slate';
+      }
+    }
+    return kind === 'starter_paddy' ? 'paddy' : 'ground';
+  }
+
+  /** SurfaceStyle に対応する上面カラーを返す */
+  private getTopColorForStyle(style: SurfaceStyle): number {
+    switch (style) {
+      case 'meadow':
+        return JOMON_SURFACE_COLORS.meadow;
+      case 'forest':
+        return JOMON_SURFACE_COLORS.forest;
+      case 'plaza_dirt':
+        return JOMON_SURFACE_COLORS.plaza_dirt;
+      case 'yard_dirt':
+        return JOMON_SURFACE_COLORS.yard_dirt;
+      case 'paddy':
+        return this.era.paddySurfaceColor;
+      case 'stone':
+        return this.era.roadColor;
+      case 'ground':
+        return this.era.groundColor;
+      default:
+        return ERA234_SURFACE_COLORS[style];
+    }
+  }
+
+  /** 時代に応じた岩盤カラーを返す */
+  private getRockColor(): number {
+    return this.era.id === 'reiwa' ? 0x3b4150 : this.era.id === 'meiji' ? 0x5a504a : 0x6f655c;
+  }
+
+  /** 初期浮島の生成（ベースブロックは SurfaceStyle 単位で InstancedMesh 化しドローコール削減） */
   private buildStarterIsland(): void {
-    for (const tile of this.era.starterTiles) {
+    const tiles = this.era.starterTiles;
+    const count = tiles.length;
+    const lowerGeo = this.cachedGeo('cliff_low', () => new THREE.BoxGeometry(TILE_SIZE * 0.94, 0.55, TILE_SIZE * 0.94));
+    const midGeo = this.cachedGeo('cliff_mid', () => new THREE.BoxGeometry(TILE_SIZE * 0.98, 0.42, TILE_SIZE * 0.98));
+    const topGeo = this.cachedGeo('tile_top', () => new THREE.BoxGeometry(TILE_SIZE * 1.002, 0.14, TILE_SIZE * 1.002));
+
+    const lowerInst = new THREE.InstancedMesh(lowerGeo, this.palette.toon('cliff_rock', this.getRockColor()), count);
+    const midInst = new THREE.InstancedMesh(midGeo, this.palette.toon('cliff_soil', this.era.cliffSoilColor), count);
+    midInst.castShadow = true;
+    midInst.receiveShadow = true;
+
+    const styleBuckets = new Map<SurfaceStyle, { wx: number; wz: number }[]>();
+    this.dummy.rotation.set(0, 0, 0);
+    this.dummy.scale.set(1, 1, 1);
+
+    let hasUpgradeTentTile = false;
+
+    for (let i = 0; i < count; i++) {
+      const tile = tiles[i];
+      if (!tile) continue;
       this.unlockedGridKeys.add(`${tile.gridX},${tile.gridY}`);
       const wx = tile.gridX * TILE_SIZE;
       const wz = tile.gridY * TILE_SIZE;
 
-      const style: SurfaceStyle = tile.kind === 'starter_paddy' ? 'paddy' : 'ground';
-      const tileGroup = this.createIslandBaseBlock(style);
+      this.dummy.position.set(wx, -0.66, wz);
+      this.dummy.updateMatrix();
+      lowerInst.setMatrixAt(i, this.dummy.matrix);
+
+      this.dummy.position.set(wx, -0.24, wz);
+      this.dummy.updateMatrix();
+      midInst.setMatrixAt(i, this.dummy.matrix);
+
+      const style = this.getStarterSurfaceStyle(tile.kind);
+      let bucket = styleBuckets.get(style);
+      if (!bucket) {
+        bucket = [];
+        styleBuckets.set(style, bucket);
+      }
+      bucket.push({ wx, wz });
+
+      const tileGroup = new THREE.Group();
       tileGroup.position.set(wx, 0, wz);
 
       if (tile.kind === 'starter_paddy') {
@@ -208,8 +447,52 @@ export class IslandWorld {
           this.flameMesh = res.flame;
           this.flameBaseScale.copy(res.flame.scale);
         }
+        if (res.upgradeRing) {
+          hasUpgradeTentTile = true;
+          this.upgradeRingMesh = res.upgradeRing;
+          this.upgradeTentPos.set(wx, 0, wz);
+        }
       }
       this.rootGroup.add(tileGroup);
+    }
+
+    lowerInst.instanceMatrix.needsUpdate = true;
+    lowerInst.computeBoundingSphere();
+    midInst.instanceMatrix.needsUpdate = true;
+    midInst.computeBoundingSphere();
+    this.rootGroup.add(lowerInst, midInst);
+    this.starterBaseInstancedMeshes.push(lowerInst, midInst);
+
+    for (const [style, positions] of styleBuckets) {
+      const topColor = this.getTopColorForStyle(style);
+      const topInst = new THREE.InstancedMesh(
+        topGeo,
+        this.palette.toon(`tile_top_${style}`, topColor),
+        positions.length
+      );
+      topInst.receiveShadow = true;
+      for (let i = 0; i < positions.length; i++) {
+        const pos = positions[i];
+        if (!pos) continue;
+        this.dummy.position.set(pos.wx, -0.05, pos.wz);
+        this.dummy.updateMatrix();
+        topInst.setMatrixAt(i, this.dummy.matrix);
+      }
+      topInst.instanceMatrix.needsUpdate = true;
+      topInst.computeBoundingSphere();
+      this.rootGroup.add(topInst);
+      this.starterBaseInstancedMeshes.push(topInst);
+    }
+
+    // 江戸〜令和など専用強化テントタイルを持たない時代は、中央(0,0)広場南西寄りに離して配置
+    if (!hasUpgradeTentTile) {
+      const compactTent = new THREE.Group();
+      compactTent.position.set(-1.15, 0, 1.15);
+      compactTent.scale.setScalar(0.68);
+      const res = buildStarterProps(this.ctx, compactTent, 'upgrade_tent');
+      this.upgradeTentPos.set(-1.15, 0, 1.15);
+      this.upgradeRingMesh = res.upgradeRing ?? null;
+      this.rootGroup.add(compactTent);
     }
   }
 
@@ -232,8 +515,8 @@ export class IslandWorld {
     tileGroup.add(ring);
 
     const sign = createLabel(this.ctx, this.era.deliveryHubLabel, '#ffe066', 300);
-    sign.sprite.scale.set(1.45, 0.4, 1);
-    sign.sprite.position.set(this.deliveryZonePos.x - wx, 0.58, this.deliveryZonePos.z - wz);
+    sign.sprite.scale.set(2.1, 0.58, 1);
+    sign.sprite.position.set(this.deliveryZonePos.x - wx, 0.78, this.deliveryZonePos.z - wz);
     tileGroup.add(sign.sprite);
   }
 
@@ -245,9 +528,8 @@ export class IslandWorld {
     const topGeo = this.cachedGeo('tile_top', () => new THREE.BoxGeometry(TILE_SIZE * 1.002, 0.14, TILE_SIZE * 1.002));
 
     const era = this.era;
-    const topColor =
-      style === 'paddy' ? era.paddySurfaceColor : style === 'stone' ? era.roadColor : era.groundColor;
-    const rockColor = era.id === 'reiwa' ? 0x3b4150 : era.id === 'meiji' ? 0x5a504a : 0x6f655c;
+    const topColor = this.getTopColorForStyle(style);
+    const rockColor = this.getRockColor();
 
     const lower = new THREE.Mesh(lowerGeo, this.palette.toon('cliff_rock', rockColor));
     lower.position.y = -0.66;
@@ -357,24 +639,40 @@ export class IslandWorld {
       padGroup.add(dashRingGroup);
 
       const badgeCanvas = document.createElement('canvas');
-      badgeCanvas.width = 360;
-      badgeCanvas.height = 136;
+      badgeCanvas.width = 540;
+      badgeCanvas.height = 230;
       const badgeTexture = new THREE.CanvasTexture(badgeCanvas);
       badgeTexture.colorSpace = THREE.SRGBColorSpace;
       this.ctx.textures.push(badgeTexture);
       const spriteMat = new THREE.SpriteMaterial({ map: badgeTexture, transparent: true, depthTest: false });
       this.ctx.materials.push(spriteMat);
       const badgeSprite = new THREE.Sprite(spriteMat);
-      badgeSprite.scale.set(2.3, 0.87, 1);
-      badgeSprite.position.set(0, 0.85, 0);
+      badgeSprite.scale.set(3.55, 1.52, 1);
+      badgeSprite.position.set(0, 1.05, 0);
       badgeSprite.renderOrder = 12;
       padGroup.add(badgeSprite);
+
+      const totalCurrencyCost = plot.cost?.currency ?? plot.unlockCost;
+      const requiredMaterials: MaterialCostItem[] = plot.cost?.materials
+        ? plot.cost.materials.map((m) => ({ itemId: m.itemId, amount: m.amount }))
+        : [];
+      const remainingMaterials: Record<string, number> = {};
+      const inFlightMaterials: Record<string, number> = {};
+      for (const mat of requiredMaterials) {
+        remainingMaterials[mat.itemId] = mat.amount;
+        inFlightMaterials[mat.itemId] = 0;
+      }
 
       const runtime: ExpansionPadRuntime = {
         config: plot,
         worldX: wx,
         worldZ: wz,
-        remainingCost: plot.unlockCost,
+        totalCurrencyCost,
+        remainingCost: totalCurrencyCost,
+        inFlightCost: 0,
+        requiredMaterials,
+        remainingMaterials,
+        inFlightMaterials,
         unlocked: false,
         visible: false,
         level: 1,
@@ -412,21 +710,154 @@ export class IslandWorld {
     }
   }
 
-  /** パッドの残りコストを減算し、0になったら領地をバウンス解放する */
-  public investIntoPad(pad: ExpansionPadRuntime, amount: number): boolean {
-    if (pad.unlocked || pad.remainingCost <= 0) return false;
-
-    pad.remainingCost = Math.max(0, pad.remainingCost - amount);
-    const ratio = 1 - pad.remainingCost / Math.max(1, pad.config.unlockCost);
-    const s = Math.max(0.05, ratio);
+  /** パッドの進捗ゲージとCanvasバッジを再描画 */
+  private updatePadProgressAndBadge(pad: ExpansionPadRuntime): void {
+    let totalUnits = pad.totalCurrencyCost;
+    let remainingUnits = pad.remainingCost;
+    for (const mat of pad.requiredMaterials) {
+      totalUnits += mat.amount;
+      remainingUnits += pad.remainingMaterials[mat.itemId] ?? 0;
+    }
+    const ratio = 1 - remainingUnits / Math.max(1, totalUnits);
+    const s = ratio > 0 ? Math.max(0.05, ratio) : 0.001;
     pad.progressFillMesh.scale.set(s, 1, s);
     this.redrawPadBadge(pad);
+  }
 
-    if (pad.remainingCost === 0) {
+  /** 通貨の追加予約可能残高（残額 − 飛行中） */
+  public canReservePadCurrency(pad: ExpansionPadRuntime): number {
+    if (pad.unlocked) return 0;
+    return Math.max(0, pad.remainingCost - pad.inFlightCost);
+  }
+
+  /** 放物線飛行中の通貨を事前予約し、二重投資を防ぐ */
+  public reservePadCurrency(pad: ExpansionPadRuntime, amount: number): void {
+    if (pad.unlocked || amount <= 0) return;
+    const avail = this.canReservePadCurrency(pad);
+    pad.inFlightCost += Math.min(avail, amount);
+  }
+
+  /** パッドの残り通貨コストを減算し、全コスト完了時のみ領地をバウンス解放する */
+  public investIntoPad(pad: ExpansionPadRuntime, amount: number): boolean {
+    if (pad.unlocked) return false;
+    const safeAmount = Math.max(0, amount);
+    pad.inFlightCost = Math.max(0, pad.inFlightCost - safeAmount);
+    pad.remainingCost = Math.max(0, pad.remainingCost - safeAmount);
+    this.updatePadProgressAndBadge(pad);
+
+    if (this.isPadFullyPaid(pad)) {
       this.unlockPlotWithBounce(pad);
       return true;
     }
     return false;
+  }
+
+  /** 資材の追加予約可能残数（残数 − 飛行中） */
+  public canReservePadMaterial(pad: ExpansionPadRuntime, itemId: ItemId): number {
+    if (pad.unlocked) return 0;
+    const rem = pad.remainingMaterials[itemId] ?? 0;
+    const inflight = pad.inFlightMaterials[itemId] ?? 0;
+    return Math.max(0, rem - inflight);
+  }
+
+  /** 放物線飛行中の資材を事前予約し、二重消費を防ぐ */
+  public reservePadMaterial(pad: ExpansionPadRuntime, itemId: ItemId, amount: number): void {
+    if (pad.unlocked || amount <= 0) return;
+    const avail = this.canReservePadMaterial(pad, itemId);
+    pad.inFlightMaterials[itemId] = (pad.inFlightMaterials[itemId] ?? 0) + Math.min(avail, amount);
+  }
+
+  /** パッドの資材残数を減算し、通貨＋資材がすべて完了したら領地をバウンス解放する */
+  public investMaterialIntoPad(pad: ExpansionPadRuntime, itemId: ItemId, amount: number): boolean {
+    if (pad.unlocked) return false;
+    const safeAmount = Math.max(0, amount);
+    pad.inFlightMaterials[itemId] = Math.max(0, (pad.inFlightMaterials[itemId] ?? 0) - safeAmount);
+    pad.remainingMaterials[itemId] = Math.max(0, (pad.remainingMaterials[itemId] ?? 0) - safeAmount);
+    this.updatePadProgressAndBadge(pad);
+
+    if (this.isPadFullyPaid(pad)) {
+      this.unlockPlotWithBounce(pad);
+      return true;
+    }
+    return false;
+  }
+
+  /** 通貨および全必要資材の支払いが完了しているか判定 */
+  public isPadFullyPaid(pad: ExpansionPadRuntime): boolean {
+    if (pad.remainingCost > 0) return false;
+    for (const mat of pad.requiredMaterials) {
+      if ((pad.remainingMaterials[mat.itemId] ?? 0) > 0) return false;
+    }
+    return true;
+  }
+
+  /** デバッグ用：残り通貨・資材をすべて0にして即座にバウンス解放する */
+  public forceUnlockPad(pad: ExpansionPadRuntime): boolean {
+    if (pad.unlocked) return false;
+    pad.remainingCost = 0;
+    pad.inFlightCost = 0;
+    for (const mat of pad.requiredMaterials) {
+      pad.remainingMaterials[mat.itemId] = 0;
+      pad.inFlightMaterials[mat.itemId] = 0;
+    }
+    this.updatePadProgressAndBadge(pad);
+    this.unlockPlotWithBounce(pad);
+    return true;
+  }
+
+  /** 飛行中予約分を差し引いた実効残り通貨 */
+  public getEffectiveRemainingCurrency(pad: ExpansionPadRuntime): number {
+    return this.canReservePadCurrency(pad);
+  }
+
+  /** 飛行中予約分を差し引いた実効残り資材マップ */
+  public getEffectiveRemainingMaterials(pad: ExpansionPadRuntime): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const mat of pad.requiredMaterials) {
+      out[mat.itemId] = this.canReservePadMaterial(pad, mat.itemId);
+    }
+    return out;
+  }
+
+  /** セーブ保存用：解放済みID・残り通貨・残り資材・施設レベルをまとめて出力 */
+  public exportPadStates(): {
+    unlockedPlotIds: string[];
+    plotRemainingCosts: Record<string, number>;
+    plotRemainingMaterials: Record<string, Record<string, number>>;
+    plotLevels: Record<string, number>;
+  } {
+    const unlockedPlotIds: string[] = [];
+    const plotRemainingCosts: Record<string, number> = {};
+    const plotRemainingMaterials: Record<string, Record<string, number>> = {};
+    const plotLevels: Record<string, number> = {};
+
+    for (const pad of this.pads) {
+      const id = pad.config.id;
+      if (pad.unlocked) {
+        unlockedPlotIds.push(id);
+        if (pad.level > 1) {
+          plotLevels[id] = pad.level;
+        }
+      } else {
+        if (pad.remainingCost < pad.totalCurrencyCost) {
+          plotRemainingCosts[id] = pad.remainingCost;
+        }
+        if (pad.requiredMaterials.length > 0) {
+          let hasPartial = false;
+          const mats: Record<string, number> = {};
+          for (const mat of pad.requiredMaterials) {
+            const rem = pad.remainingMaterials[mat.itemId] ?? mat.amount;
+            mats[mat.itemId] = rem;
+            if (rem < mat.amount) hasPartial = true;
+          }
+          if (hasPartial) {
+            plotRemainingMaterials[id] = mats;
+          }
+        }
+      }
+    }
+
+    return { unlockedPlotIds, plotRemainingCosts, plotRemainingMaterials, plotLevels };
   }
 
   /** 残額0到達：新タイルと施設が海から「ボコンッ！」とせり上がる演出を開始 */
@@ -436,11 +867,12 @@ export class IslandWorld {
     this.refreshPadVisibility();
   }
 
-  /** セーブデータから解放済み領地・残り投入コスト・施設レベルを即座に復元する */
+  /** セーブデータから解放済み領地・残り通貨／資材コスト・施設レベルを即座に復元する */
   public restoreSavedState(
     unlockedIds: ReadonlySet<string>,
     remainingCosts: Record<string, number>,
-    plotLevels: Record<string, number>
+    plotLevels: Record<string, number>,
+    remainingMaterialsByPlot?: Record<string, Record<string, number>>
   ): void {
     for (const pad of this.pads) {
       const id = pad.config.id;
@@ -456,14 +888,24 @@ export class IslandWorld {
         }
         this.applyPadLevelToCropsAndLabel(pad);
       } else {
+        pad.inFlightCost = 0;
         const savedRem = remainingCosts[id];
         if (typeof savedRem === 'number' && Number.isFinite(savedRem)) {
-          pad.remainingCost = Math.max(1, Math.min(pad.config.unlockCost, Math.round(savedRem)));
-          const ratio = 1 - pad.remainingCost / Math.max(1, pad.config.unlockCost);
-          const s = ratio > 0 ? Math.max(0.05, ratio) : 0.001;
-          pad.progressFillMesh.scale.set(s, 1, s);
-          this.redrawPadBadge(pad);
+          const minCost = pad.requiredMaterials.length > 0 ? 0 : 1;
+          pad.remainingCost = Math.max(minCost, Math.min(pad.totalCurrencyCost, Math.round(savedRem)));
         }
+        const savedMats = remainingMaterialsByPlot?.[id];
+        for (const mat of pad.requiredMaterials) {
+          pad.inFlightMaterials[mat.itemId] = 0;
+          const savedMatRem = savedMats?.[mat.itemId];
+          if (typeof savedMatRem === 'number' && Number.isFinite(savedMatRem)) {
+            pad.remainingMaterials[mat.itemId] = Math.max(0, Math.min(mat.amount, Math.round(savedMatRem)));
+          }
+        }
+        if (pad.requiredMaterials.length > 0 && this.isPadFullyPaid(pad)) {
+          pad.remainingCost = Math.min(1, pad.totalCurrencyCost);
+        }
+        this.updatePadProgressAndBadge(pad);
       }
     }
     this.refreshPadVisibility();
@@ -473,17 +915,34 @@ export class IslandWorld {
   private createUnlockedPlotTile(pad: ExpansionPadRuntime, immediate: boolean): void {
     pad.unlocked = true;
     pad.remainingCost = 0;
+    pad.inFlightCost = 0;
+    for (const mat of pad.requiredMaterials) {
+      pad.remainingMaterials[mat.itemId] = 0;
+      pad.inFlightMaterials[mat.itemId] = 0;
+    }
     pad.visible = false;
     pad.padGroup.visible = false;
     this.unlockedGridKeys.add(`${pad.config.gridX},${pad.config.gridY}`);
 
     const cfg = pad.config;
-    const style: SurfaceStyle =
-      cfg.cropCount && cfg.type === 'generator'
-        ? 'paddy'
-        : cfg.type === 'automation_machine' || cfg.type === 'manager'
-          ? 'stone'
-          : 'ground';
+    let style: SurfaceStyle;
+    if (cfg.jomonSubKind === 'boar_ground') {
+      style = 'meadow';
+    } else if (cfg.jomonSubKind === 'cedar_forest') {
+      style = 'forest';
+    } else if (this.era.id === 'edo') {
+      style = cfg.type === 'transport' ? 'edo_pier_timber' : cfg.type === 'manager' || cfg.type === 'landmark' ? 'edo_stone_road' : 'edo_tatami_sand';
+    } else if (this.era.id === 'meiji') {
+      style = cfg.type === 'automation_machine' || cfg.type === 'landmark' ? 'meiji_terracotta_brick' : 'meiji_cobblestone';
+    } else if (this.era.id === 'reiwa') {
+      style = cfg.type === 'landmark' || cfg.type === 'manager' ? 'reiwa_cleanroom_plaza' : 'reiwa_cyber_slate';
+    } else if (cfg.cropCount && cfg.type === 'generator') {
+      style = 'paddy';
+    } else if (cfg.type === 'automation_machine' || cfg.type === 'manager') {
+      style = 'stone';
+    } else {
+      style = 'ground';
+    }
     const tileGroup = this.createIslandBaseBlock(style);
     if (immediate) {
       tileGroup.position.set(pad.worldX, 0, pad.worldZ);
@@ -501,8 +960,8 @@ export class IslandWorld {
     buildPlotFacility(this.ctx, tileGroup, cfg);
 
     const label = createLabel(this.ctx, `✨ ${cfg.name} Lv.${pad.level}`, '#a8ff78', 460);
-    label.sprite.scale.set(2.6, 0.43, 1);
-    label.sprite.position.set(0, cfg.type === 'landmark' || cfg.type === 'manager' ? 2.9 : 2.1, 0);
+    label.sprite.scale.set(3.65, 0.64, 1);
+    label.sprite.position.set(0, cfg.type === 'landmark' || cfg.type === 'manager' ? 3.1 : 2.3, 0);
     tileGroup.add(label.sprite);
     pad.unlockedLabel = label;
 
@@ -568,33 +1027,142 @@ export class IslandWorld {
     const ctx = pad.badgeCanvas.getContext('2d');
     if (!ctx) return;
     const w = pad.badgeCanvas.width;
-    ctx.clearRect(0, 0, w, 136);
+    const h = pad.badgeCanvas.height;
+    ctx.clearRect(0, 0, w, h);
 
-    ctx.fillStyle = 'rgba(16, 28, 38, 0.9)';
+    ctx.fillStyle = 'rgba(14, 22, 36, 0.95)';
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 5;
+    ctx.lineWidth = 7;
     ctx.beginPath();
-    ctx.roundRect(10, 8, w - 20, 114, 24);
+    ctx.roundRect(10, 10, w - 20, h - 20, 32);
     ctx.fill();
     ctx.stroke();
 
+    const drawStrokedText = (
+      text: string,
+      cx: number,
+      cy: number,
+      fillColor: string,
+      strokeWidth: number
+    ): void => {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.68)';
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 3;
+      ctx.strokeStyle = '#071018';
+      ctx.lineWidth = strokeWidth;
+      ctx.strokeText(text, cx, cy);
+      ctx.shadowColor = 'transparent';
+      ctx.fillStyle = fillColor;
+      ctx.fillText(text, cx, cy);
+    };
+
     // 施設名（長い名前は幅に合わせて自動縮小）
     const title = `🔒 ${pad.config.name}`;
-    let size = 24;
-    ctx.font = `800 ${size}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+    let size = 34;
+    ctx.font = `900 ${size}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
     const measured = ctx.measureText(title).width;
-    if (measured > w - 50) {
-      size = Math.max(14, Math.floor((size * (w - 50)) / measured));
-      ctx.font = `800 ${size}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+    if (measured > w - 60) {
+      size = Math.max(20, Math.floor((size * (w - 60)) / measured));
+      ctx.font = `900 ${size}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
     }
-    ctx.fillStyle = '#d8f3ff';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(title, w / 2, 42);
+    drawStrokedText(title, w / 2, 52, '#e2f6ff', 7);
 
-    ctx.fillStyle = '#ffd15c';
-    ctx.font = '900 34px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif';
-    ctx.fillText(`${this.era.currencyIcon} ${pad.remainingCost} ${this.era.currencyUnit}`, w / 2, 88);
+    if (pad.requiredMaterials.length === 0) {
+      const costLabel = `${this.era.currencyIcon} ${pad.remainingCost} ${this.era.currencyUnit}`;
+      let costSize = 54;
+      ctx.font = `900 ${costSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      const costMeasured = ctx.measureText(costLabel).width;
+      if (costMeasured > w - 64) {
+        costSize = Math.max(28, Math.floor((costSize * (w - 64)) / costMeasured));
+        ctx.font = `900 ${costSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      }
+      drawStrokedText(costLabel, w / 2, 148, '#ffe066', 10);
+      pad.badgeTexture.needsUpdate = true;
+      return;
+    }
+
+    // ハイブリッド建設パッド：通貨バッジ＋資材バッジを横並びの角丸ピルで表示
+    const pillCount = 1 + pad.requiredMaterials.length;
+    const marginX = 24;
+    const gap = 14;
+    const pillW = (w - marginX * 2 - gap * (pillCount - 1)) / pillCount;
+    const pillY = 90;
+    const pillH = 114;
+
+    const drawPill = (
+      index: number,
+      topLabel: string,
+      bottomLabel: string,
+      paid: boolean,
+      isCurrency: boolean
+    ): void => {
+      const px = marginX + index * (pillW + gap);
+      const cx = px + pillW / 2;
+      ctx.fillStyle = paid
+        ? 'rgba(46, 160, 67, 0.38)'
+        : isCurrency
+          ? 'rgba(255, 209, 92, 0.18)'
+          : 'rgba(255, 168, 120, 0.2)';
+      ctx.strokeStyle = paid ? '#6ee787' : isCurrency ? '#ffd15c' : '#ffab76';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.roundRect(px, pillY, pillW, pillH, 20);
+      ctx.fill();
+      ctx.stroke();
+
+      let topSize = 24;
+      ctx.font = `800 ${topSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      const topMeasured = ctx.measureText(topLabel).width;
+      if (topMeasured > pillW - 22) {
+        topSize = Math.max(15, Math.floor((topSize * (pillW - 22)) / topMeasured));
+        ctx.font = `800 ${topSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      }
+      drawStrokedText(topLabel, cx, pillY + 34, paid ? '#c8ffd4' : '#eef7ff', 6);
+
+      let botSize = 38;
+      ctx.font = `900 ${botSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      const botMeasured = ctx.measureText(bottomLabel).width;
+      if (botMeasured > pillW - 22) {
+        botSize = Math.max(20, Math.floor((botSize * (pillW - 22)) / botMeasured));
+        ctx.font = `900 ${botSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      }
+      drawStrokedText(
+        bottomLabel,
+        cx,
+        pillY + 80,
+        paid ? '#7dff9b' : isCurrency ? '#ffe066' : '#ffd5b8',
+        8
+      );
+    };
+
+    const currencyPaid = pad.remainingCost <= 0;
+    drawPill(
+      0,
+      `${this.era.currencyIcon} ${this.era.currencyName}`,
+      currencyPaid ? '✓' : `残り ${pad.remainingCost}`,
+      currencyPaid,
+      true
+    );
+
+    for (let i = 0; i < pad.requiredMaterials.length; i++) {
+      const mat = pad.requiredMaterials[i];
+      if (!mat) continue;
+      const def = ITEM_DEFS[mat.itemId];
+      const rem = pad.remainingMaterials[mat.itemId] ?? 0;
+      const matPaid = rem <= 0;
+      drawPill(
+        1 + i,
+        `${def.icon} ${def.name}`,
+        matPaid ? '✓' : `残り ${rem}`,
+        matPaid,
+        false
+      );
+    }
 
     pad.badgeTexture.needsUpdate = true;
   }
@@ -604,10 +1172,54 @@ export class IslandWorld {
     this.granaryBounceTimer = 0.22;
   }
 
+  /** 強化テントのアップグレード可能状態に応じて発光リングを強調 */
+  public setUpgradeTentAffordable(affordable: boolean): void {
+    this.upgradeTentAffordable = affordable;
+    if (!this.upgradeRingMesh) return;
+    const mat = this.upgradeRingMesh.material as THREE.MeshBasicMaterial;
+    if (affordable) {
+      mat.color.setHex(0x58ff9a);
+      mat.opacity = 0.92;
+    } else {
+      mat.color.setHex(0x38e8ff);
+      mat.opacity = 0.55;
+    }
+  }
+
+  /** 現在の初期島＋解放済み領地全体のワールド境界を取得 */
+  public getIslandBounds(): { minX: number; maxX: number; minZ: number; maxZ: number } {
+    const half = TILE_SIZE * 0.5;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+
+    for (const tile of this.era.starterTiles) {
+      const wx = tile.gridX * TILE_SIZE;
+      const wz = tile.gridY * TILE_SIZE;
+      if (wx - half < minX) minX = wx - half;
+      if (wx + half > maxX) maxX = wx + half;
+      if (wz - half < minZ) minZ = wz - half;
+      if (wz + half > maxZ) maxZ = wz + half;
+    }
+    for (const pad of this.pads) {
+      if (!pad.unlocked) continue;
+      if (pad.worldX - half < minX) minX = pad.worldX - half;
+      if (pad.worldX + half > maxX) maxX = pad.worldX + half;
+      if (pad.worldZ - half < minZ) minZ = pad.worldZ - half;
+      if (pad.worldZ + half > maxZ) maxZ = pad.worldZ + half;
+    }
+
+    if (!Number.isFinite(minX)) {
+      return { minX: -TILE_SIZE, maxX: TILE_SIZE, minZ: -TILE_SIZE, maxZ: TILE_SIZE };
+    }
+    return { minX, maxX, minZ, maxZ };
+  }
+
   /** 解放済みプロット数と最大グリッド距離を取得（カメラ自動ズームアウト用） */
   public getTerritoryMetrics(): { unlockedCount: number; maxGridDist: number } {
     let unlockedCount = 0;
-    let maxDist = 1.41;
+    let maxDist = this.era.mapHalfExtentTiles;
     for (const pad of this.pads) {
       if (pad.unlocked) {
         unlockedCount += 1;
@@ -671,10 +1283,21 @@ export class IslandWorld {
       crop.stalkGroup.rotation.z = Math.sin(elapsedSec * 2.6 + crop.phaseOffset) * 0.08 * crop.growth;
     }
 
-    // 2. 納品ゾーン＆ハブのバウンス
+    // 2. 納品ゾーン・強化テントリング・ハブのバウンス
     if (this.deliveryRingMesh) {
       const pulse = 1 + Math.sin(elapsedSec * 4.2) * 0.07;
       this.deliveryRingMesh.scale.set(pulse, pulse, 1);
+    }
+    if (this.upgradeRingMesh) {
+      if (this.upgradeTentAffordable) {
+        const pulse = 1 + Math.sin(elapsedSec * 5.2) * 0.12;
+        this.upgradeRingMesh.scale.set(pulse, pulse, 1);
+        (this.upgradeRingMesh.material as THREE.MeshBasicMaterial).opacity =
+          0.74 + Math.sin(elapsedSec * 5.2) * 0.22;
+      } else {
+        const pulse = 1 + Math.sin(elapsedSec * 2.4) * 0.03;
+        this.upgradeRingMesh.scale.set(pulse, pulse, 1);
+      }
     }
     if (this.hubGroup) {
       if (this.granaryBounceTimer > 0) {
@@ -693,7 +1316,7 @@ export class IslandWorld {
       if (pad.visible) {
         const pulse = 1 + Math.sin(elapsedSec * 4.0 + i) * 0.035;
         pad.dashRingGroup.scale.set(pulse, 1, pulse);
-        pad.badgeSprite.position.y = 0.85 + Math.sin(elapsedSec * 3.2 + i) * 0.07;
+        pad.badgeSprite.position.y = 1.05 + Math.sin(elapsedSec * 3.2 + i) * 0.07;
       }
       if (pad.unlockedTileGroup && pad.bounceProgress > 0 && pad.bounceProgress < 1) {
         pad.bounceProgress = Math.min(1, pad.bounceProgress + dt * 2.15);
@@ -739,32 +1362,42 @@ export class IslandWorld {
       );
     }
 
-    // 6. 環境パーティクル（シンボルマス (0,-1) 周辺）
-    const symbolZ = -TILE_SIZE;
-    for (let i = 0; i < 24; i++) {
-      const cycle = (elapsedSec * 0.42 + i * 0.19) % 1;
-      const angle = i * 2.4 + elapsedSec * 0.8;
-      const radius = 0.25 + cycle * 1.35;
-      this.dummy.position.set(Math.cos(angle) * radius, 1.65 - cycle * 1.6, symbolZ + Math.sin(angle) * radius);
-      this.dummy.rotation.set(elapsedSec * 2 + i, elapsedSec * 1.5, i);
-      this.dummy.scale.setScalar(1 - cycle * 0.35);
-      this.dummy.updateMatrix();
-      this.ambientFxMesh.setMatrixAt(i, this.dummy.matrix);
+    // 6. 環境パーティクル（桜タイルがある場合のみ周辺に表示）
+    if (this.hasSakuraTile) {
+      for (let i = 0; i < 24; i++) {
+        const cycle = (elapsedSec * 0.42 + i * 0.19) % 1;
+        const angle = i * 2.4 + elapsedSec * 0.8;
+        const radius = 0.25 + cycle * 1.35;
+        this.dummy.position.set(
+          this.ambientOriginX + Math.cos(angle) * radius,
+          1.65 - cycle * 1.6,
+          this.ambientOriginZ + Math.sin(angle) * radius
+        );
+        this.dummy.rotation.set(elapsedSec * 2 + i, elapsedSec * 1.5, i);
+        this.dummy.scale.setScalar(1 - cycle * 0.35);
+        this.dummy.updateMatrix();
+        this.ambientFxMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.ambientFxMesh.instanceMatrix.needsUpdate = true;
     }
-    this.ambientFxMesh.instanceMatrix.needsUpdate = true;
 
-    // 7. 滝しぶき（(0, 1) 南端）
-    const fallZ = TILE_SIZE * 1.52;
-    for (let i = 0; i < 22; i++) {
-      const cycle = (elapsedSec * 1.65 + i * 0.13) % 1;
-      const spreadX = ((i % 5) - 2) * 0.15;
-      this.dummy.position.set(spreadX, 0.02 - cycle * 0.48, fallZ + cycle * 0.16);
-      this.dummy.rotation.set(cycle * 3, i, 0);
-      this.dummy.scale.setScalar(cycle > 0.75 ? 1.35 : 0.85);
-      this.dummy.updateMatrix();
-      this.waterfallDropsMesh.setMatrixAt(i, this.dummy.matrix);
+    // 7. 滝しぶき（waterfall タイルの南端から落下）
+    if (this.hasWaterfallTile) {
+      for (let i = 0; i < 22; i++) {
+        const cycle = (elapsedSec * 1.65 + i * 0.13) % 1;
+        const spreadX = ((i % 5) - 2) * 0.15;
+        this.dummy.position.set(
+          this.waterfallOriginX + spreadX,
+          0.02 - cycle * 0.48,
+          this.waterfallEdgeZ + cycle * 0.16
+        );
+        this.dummy.rotation.set(cycle * 3, i, 0);
+        this.dummy.scale.setScalar(cycle > 0.75 ? 1.35 : 0.85);
+        this.dummy.updateMatrix();
+        this.waterfallDropsMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.waterfallDropsMesh.instanceMatrix.needsUpdate = true;
     }
-    this.waterfallDropsMesh.instanceMatrix.needsUpdate = true;
 
     // 8. 領地解放バーストパーティクル
     for (let i = 0; i < this.burstPool.length; i++) {
@@ -798,6 +1431,10 @@ export class IslandWorld {
     this.ctx.geoCache.clear();
     this.ctx.spinners.length = 0;
     this.ctx.swingers.length = 0;
+    for (const im of this.starterBaseInstancedMeshes) {
+      im.dispose();
+    }
+    this.starterBaseInstancedMeshes.length = 0;
     this.ambientFxMesh.dispose();
     this.waterfallDropsMesh.dispose();
     this.burstParticlesMesh.dispose();

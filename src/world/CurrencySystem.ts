@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
-import type { CurrencyShapeKind, EraConfig } from '../types/game';
+import type { CurrencyShapeKind, EraConfig, ItemId } from '../types/game';
+import { MultiItemInstancedPool } from './ItemStackRenderer';
 
 interface FlyingSlot {
   active: boolean;
   kind: 'sheaf' | 'bale';
+  itemId?: ItemId;
   startX: number;
   startY: number;
   startZ: number;
@@ -82,6 +84,7 @@ export class CurrencySystem {
   private readonly slots: FlyingSlot[] = [];
   private readonly flyingSheafMesh: THREE.InstancedMesh;
   private readonly flyingBaleMesh: THREE.InstancedMesh;
+  private readonly flyingItemPool: MultiItemInstancedPool;
 
   private readonly dummy = new THREE.Object3D();
   private readonly hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -108,14 +111,14 @@ export class CurrencySystem {
     this.group.add(this.towerMesh);
 
     this.towerBadgeCanvas = document.createElement('canvas');
-    this.towerBadgeCanvas.width = 300;
-    this.towerBadgeCanvas.height = 88;
+    this.towerBadgeCanvas.width = 420;
+    this.towerBadgeCanvas.height = 124;
     this.towerBadgeTexture = new THREE.CanvasTexture(this.towerBadgeCanvas);
     this.towerBadgeTexture.colorSpace = THREE.SRGBColorSpace;
     const spriteMat = new THREE.SpriteMaterial({ map: this.towerBadgeTexture, transparent: true, depthTest: false });
     this.ownedMaterials.push(spriteMat);
     this.towerBadgeSprite = new THREE.Sprite(spriteMat);
-    this.towerBadgeSprite.scale.set(1.9, 0.56, 1);
+    this.towerBadgeSprite.scale.set(2.7, 0.8, 1);
     this.towerBadgeSprite.renderOrder = 15;
     this.group.add(this.towerBadgeSprite);
 
@@ -143,7 +146,8 @@ export class CurrencySystem {
     }
     this.flyingSheafMesh.instanceMatrix.needsUpdate = true;
     this.flyingBaleMesh.instanceMatrix.needsUpdate = true;
-    this.group.add(this.flyingSheafMesh, this.flyingBaleMesh);
+    this.flyingItemPool = new MultiItemInstancedPool(palette, this.poolSize, era.cargoColor, true);
+    this.group.add(this.flyingSheafMesh, this.flyingBaleMesh, this.flyingItemPool.group);
 
     this.addTowerBales(era.starterBales);
   }
@@ -191,6 +195,7 @@ export class CurrencySystem {
   /** 放物線飛翔アイテムをプールから1つ発射 */
   public spawnFlyingItem(params: {
     kind: 'sheaf' | 'bale';
+    itemId?: ItemId;
     startX: number; startY: number; startZ: number;
     endX: number; endY: number; endZ: number;
     trackPlayer?: boolean;
@@ -214,6 +219,7 @@ export class CurrencySystem {
     }
     chosen.active = true;
     chosen.kind = params.kind;
+    chosen.itemId = params.itemId;
     chosen.startX = params.startX;
     chosen.startY = params.startY;
     chosen.startZ = params.startZ;
@@ -275,12 +281,13 @@ export class CurrencySystem {
       const topLayer = Math.floor((visibleTower - 1) / 9) + 1;
       this.towerBadgeSprite.position.set(
         this.towerCenter.x,
-        this.towerCenter.y + topLayer * lh + 0.55 + Math.sin(elapsedSec * 3.5) * 0.06,
+        this.towerCenter.y + topLayer * lh + 0.68 + Math.sin(elapsedSec * 3.5) * 0.06,
         this.towerCenter.z
       );
     }
 
     // 2. 飛翔アイテム更新
+    this.flyingItemPool.beginFrame();
     for (let i = 0; i < this.poolSize; i++) {
       const slot = this.slots[i];
       if (!slot || !slot.active) {
@@ -290,6 +297,17 @@ export class CurrencySystem {
       }
       slot.elapsed += dt;
       const t = Math.min(1, slot.elapsed / slot.duration);
+
+      if (t >= 1) {
+        slot.active = false;
+        slot.itemId = undefined;
+        this.flyingSheafMesh.setMatrixAt(i, this.hiddenMatrix);
+        this.flyingBaleMesh.setMatrixAt(i, this.hiddenMatrix);
+        const cb = slot.onComplete;
+        slot.onComplete = null;
+        cb?.();
+        continue;
+      }
 
       const targetX = slot.trackPlayer ? playerPos.x : slot.endX;
       const targetY = slot.trackPlayer ? playerPos.y + slot.targetOffsetY : slot.endY;
@@ -305,45 +323,60 @@ export class CurrencySystem {
       this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
 
-      if (slot.kind === 'sheaf') {
+      if (slot.itemId !== undefined) {
+        this.flyingItemPool.pushInstance(slot.itemId, this.dummy.matrix);
+        this.flyingSheafMesh.setMatrixAt(i, this.hiddenMatrix);
+        this.flyingBaleMesh.setMatrixAt(i, this.hiddenMatrix);
+      } else if (slot.kind === 'sheaf') {
         this.flyingSheafMesh.setMatrixAt(i, this.dummy.matrix);
         this.flyingBaleMesh.setMatrixAt(i, this.hiddenMatrix);
       } else {
         this.flyingBaleMesh.setMatrixAt(i, this.dummy.matrix);
         this.flyingSheafMesh.setMatrixAt(i, this.hiddenMatrix);
       }
-
-      if (t >= 1) {
-        slot.active = false;
-        this.flyingSheafMesh.setMatrixAt(i, this.hiddenMatrix);
-        this.flyingBaleMesh.setMatrixAt(i, this.hiddenMatrix);
-        const cb = slot.onComplete;
-        slot.onComplete = null;
-        cb?.();
-      }
     }
     this.flyingSheafMesh.instanceMatrix.needsUpdate = true;
     this.flyingBaleMesh.instanceMatrix.needsUpdate = true;
+    this.flyingItemPool.endFrame();
   }
 
   private redrawTowerBadge(count: number): void {
     const ctx = this.towerBadgeCanvas.getContext('2d');
     if (!ctx) return;
     const w = this.towerBadgeCanvas.width;
-    ctx.clearRect(0, 0, w, 88);
+    const h = this.towerBadgeCanvas.height;
+    ctx.clearRect(0, 0, w, h);
     if (count > 0) {
-      ctx.fillStyle = 'rgba(22, 34, 24, 0.88)';
+      ctx.fillStyle = 'rgba(14, 24, 34, 0.95)';
       ctx.strokeStyle = '#ffd15c';
-      ctx.lineWidth = 5;
+      ctx.lineWidth = 7;
       ctx.beginPath();
-      ctx.roundRect(14, 10, w - 28, 68, 34);
+      ctx.roundRect(14, 12, w - 28, h - 24, 48);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#ffd15c';
-      ctx.font = '900 32px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif';
+
+      const text = `${this.era.currencyIcon} ${count.toLocaleString('ja-JP')} ${this.era.currencyUnit}`;
+      let size = 48;
+      ctx.font = `900 ${size}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      const measured = ctx.measureText(text).width;
+      if (measured > w - 60) {
+        size = Math.max(24, Math.floor((size * (w - 60)) / measured));
+        ctx.font = `900 ${size}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      }
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`${this.era.currencyIcon} ${count.toLocaleString('ja-JP')} ${this.era.currencyUnit}`, w / 2, 45);
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.7)';
+      ctx.shadowBlur = 7;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 3;
+      ctx.strokeStyle = '#071018';
+      ctx.lineWidth = 9;
+      ctx.strokeText(text, w / 2, h / 2 + 1);
+      ctx.shadowColor = 'transparent';
+      ctx.fillStyle = '#ffe066';
+      ctx.fillText(text, w / 2, h / 2 + 1);
     }
     this.towerBadgeTexture.needsUpdate = true;
   }
@@ -357,5 +390,6 @@ export class CurrencySystem {
     this.towerMesh.dispose();
     this.flyingSheafMesh.dispose();
     this.flyingBaleMesh.dispose();
+    this.flyingItemPool.dispose();
   }
 }

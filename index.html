@@ -74,10 +74,23 @@
           <button type="button" id="ai-auto-btn" class="ai-auto-btn" hidden>🤖 AI自動経営: OFF</button>
         </div>
 
+        <!-- 現在の目標・図鑑ガイドバー（上部中央配置・高視認性・ジョイスティック非干渉） -->
+        <button type="button" id="quest-button" class="quest-card quest-guide-bar" aria-label="現在の目標">
+          <span class="side-badge">📜 目標</span>
+          <span class="side-text" id="quest-text">水田の稲を刈って倉庫へ運ぼう</span>
+        </button>
+
         <!-- 解放時1行豆知識トースト（操作を止めない非ブロッキング通知） -->
         <div id="trivia-toast" class="trivia-toast" role="status" aria-live="polite" hidden>
           <span class="trivia-badge">歴史メモ</span>
           <span id="trivia-toast-text"></span>
+        </div>
+
+        <div id="offscreen-indicators" class="offscreen-indicators" aria-hidden="true"></div>
+
+        <div id="zoom-controls" class="zoom-controls" role="group" aria-label="カメラズーム">
+          <button type="button" id="zoom-in-btn" class="zoom-btn" aria-label="ズームイン">＋</button>
+          <button type="button" id="zoom-out-btn" class="zoom-btn" aria-label="ズームアウト">－</button>
         </div>
 
         <!-- 下部HUD -->
@@ -85,7 +98,7 @@
           <!-- 左下：アップグレード -->
           <button type="button" id="upgrade-button" class="side-card upgrade-card" aria-label="アップグレード">
             <span class="side-badge">⬆️ 強化</span>
-            <span class="side-text" id="upgrade-hint">施設と自動化を強化</span>
+            <span class="side-text" id="upgrade-hint">キャラ＆施設を強化</span>
             <span class="upgrade-dot" id="upgrade-dot" hidden>0</span>
           </button>
 
@@ -96,12 +109,6 @@
             </div>
             <div id="joystick-hint">ドラッグで移動</div>
           </div>
-
-          <!-- 右下：現在の目標・Questカード -->
-          <button type="button" id="quest-button" class="side-card quest-card" aria-label="現在の目標">
-            <span class="side-badge">📜 目標</span>
-            <span class="side-text" id="quest-text">水田の稲を刈って倉庫へ運ぼう</span>
-          </button>
         </footer>
 
         <!-- 時代進化ボタン（開拓率70%以上で出現） -->

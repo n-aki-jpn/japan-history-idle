@@ -227,22 +227,76 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* 現在の目標・図鑑ガイドバー（上部中央配置・温かみのあるクリーム地×濃い茶文字で極高コントラスト） */
+.quest-guide-bar {
+  pointer-events: auto;
+  cursor: pointer;
+  touch-action: manipulation;
+  width: 100%;
+  max-width: 370px;
+  min-block-size: var(--target-size);
+  align-self: center;
+  margin: 6px 0 0;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: rgba(255, 251, 240, 0.95);
+  border: 2.5px solid #d48224;
+  color: #2b1a0c;
+  box-shadow: 0 5px 16px rgba(0, 0, 0, 0.34);
+  font-family: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  translate: 0px 0px;
+  scale: 1;
+  transition: scale 0.14s ease;
+}
+
+.quest-guide-bar:active {
+  scale: 0.98;
+}
+
+.quest-guide-bar .side-badge {
+  background: #b85c14;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 900;
+  line-height: 1.25;
+  padding: 2px 8px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.quest-guide-bar .side-text {
+  font-size: 15.5px;
+  font-weight: 800;
+  line-height: 1.45;
+  color: #2b1a0c;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 /* 解放時1行豆知識トースト（上部HUD直下に固定し中央の浮島を隠さない） */
 .trivia-toast {
   align-self: center;
   margin-top: 8px;
-  max-width: min(94%, 368px);
-  background: rgba(20, 32, 24, 0.9);
-  border: 1.5px solid var(--accent-gold);
+  max-width: min(96%, 372px);
+  background: rgba(16, 24, 38, 0.94);
+  border: 2px solid var(--accent-gold);
   border-radius: 14px;
-  padding: 8px 12px;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32);
+  padding: 10px 14px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 0.76rem;
-  font-weight: 700;
-  line-height: 1.38;
+  gap: 10px;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.5;
   translate: 0px 0px;
   scale: 1;
   animation: toast-in 0.28s cubic-bezier(0.22, 1.35, 0.36, 1);
@@ -255,11 +309,13 @@ body {
 .trivia-badge {
   background: var(--accent-gold);
   color: #2b1d00;
-  font-size: 0.64rem;
+  font-size: 13.5px;
   font-weight: 900;
-  padding: 2px 6px;
-  border-radius: 6px;
+  line-height: 1.25;
+  padding: 3px 8px;
+  border-radius: 7px;
   flex-shrink: 0;
+  text-shadow: none;
 }
 
 @keyframes toast-in {
@@ -303,7 +359,7 @@ body {
 }
 
 #joystick-container.joystick-idle {
-  opacity: 0.72;
+  opacity: 0.88;
 }
 
 #joystick-container.joystick-active {
@@ -337,41 +393,45 @@ body {
 }
 
 #joystick-hint {
-  font-size: 0.68rem;
+  font-size: 15px;
   font-weight: 800;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
   color: #ffffff;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
-  background: rgba(15, 28, 40, 0.52);
-  padding: 2px 8px;
+  background: rgba(16, 24, 38, 0.9);
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  padding: 4px 11px;
   border-radius: 999px;
+  white-space: nowrap;
 }
 
 #joystick-container.joystick-active #joystick-hint {
   display: none;
 }
 
-/* 左下・右下のサイドカード（390px幅で中央ジョイスティックと干渉しない 112px 幅） */
+/* 左下の強化サイドカード（390px幅で中央ジョイスティックと干渉しない 126px 幅） */
 .side-card {
   pointer-events: auto;
   position: relative;
   min-block-size: var(--target-size);
   min-inline-size: var(--target-size);
-  width: 112px;
-  background: rgba(24, 34, 46, 0.84);
+  width: 126px;
+  background: rgba(16, 24, 38, 0.92);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border: 1.5px solid rgba(255, 209, 92, 0.65);
-  border-radius: 13px;
-  padding: 6px 8px;
+  border: 2px solid rgba(255, 209, 92, 0.72);
+  border-radius: 14px;
+  padding: 8px 10px;
   color: #ffffff;
   font-family: inherit;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
+  gap: 3px;
   text-align: left;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.26);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.34);
   translate: 0px 0px;
   scale: 1;
   transition: scale 0.14s ease;
@@ -382,23 +442,42 @@ body {
 }
 
 .upgrade-card {
-  border-color: rgba(88, 214, 141, 0.8);
+  border-color: rgba(88, 214, 141, 0.85);
+}
+
+.upgrade-card.has-affordable {
+  border-color: var(--accent-gold);
+  animation: upgrade-affordable-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes upgrade-affordable-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 10px rgba(88, 214, 141, 0.55), 0 4px 14px rgba(0, 0, 0, 0.28);
+  }
+
+  50% {
+    box-shadow: 0 0 20px rgba(255, 209, 92, 0.88), 0 0 8px rgba(88, 214, 141, 0.75), 0 4px 14px rgba(0, 0, 0, 0.34);
+  }
 }
 
 .side-badge {
-  font-size: 0.64rem;
+  font-size: 15px;
   font-weight: 900;
+  line-height: 1.25;
   color: var(--accent-gold);
 }
 
 .upgrade-card .side-badge {
+  font-size: 15px;
+  font-weight: 900;
   color: var(--accent-green);
 }
 
 .side-text {
-  font-size: 0.64rem;
-  font-weight: 700;
-  line-height: 1.26;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.35;
   color: #ffffff;
 }
 
@@ -441,28 +520,29 @@ body {
 }
 
 .buff-chip {
-  background: rgba(58, 44, 16, 0.86);
+  background: rgba(42, 30, 10, 0.92);
   border: 1.5px solid var(--accent-gold);
   border-radius: 999px;
-  padding: 2px 8px;
-  font-size: 0.62rem;
+  padding: 3px 10px;
+  font-size: 13.5px;
   font-weight: 800;
+  line-height: 1.3;
   color: #fff3c4;
   white-space: nowrap;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34);
 }
 
 .ai-auto-btn {
   pointer-events: auto;
-  min-block-size: 30px;
+  min-block-size: 32px;
   flex-shrink: 0;
-  padding: 3px 10px;
+  padding: 4px 12px;
   border-radius: 999px;
-  border: 1.5px solid rgba(255, 255, 255, 0.5);
-  background: rgba(24, 34, 46, 0.86);
-  color: #d6e6f2;
+  border: 1.5px solid rgba(255, 255, 255, 0.55);
+  background: rgba(16, 24, 38, 0.92);
+  color: #e6f2fc;
   font-family: inherit;
-  font-size: 0.66rem;
+  font-size: 13.5px;
   font-weight: 900;
   cursor: pointer;
   translate: 0px 0px;
@@ -500,7 +580,7 @@ body {
   background: linear-gradient(180deg, #ffd15c 0%, #ff9f1c 100%);
   color: #3a2300;
   font-family: inherit;
-  font-size: 0.86rem;
+  font-size: 15px;
   font-weight: 900;
   cursor: pointer;
   box-shadow: 0 0 22px rgba(255, 209, 92, 0.85), 0 6px 14px rgba(0, 0, 0, 0.35);
@@ -520,6 +600,111 @@ body {
   50% {
     box-shadow: 0 0 34px rgba(255, 232, 130, 1), 0 0 12px rgba(255, 168, 30, 0.9), 0 6px 18px rgba(0, 0, 0, 0.42);
   }
+}
+
+/* 画面外ガイドインジケーター */
+.offscreen-indicators {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 11;
+}
+
+.offscreen-pill {
+  position: fixed;
+  left: 0;
+  top: 0;
+  translate: 0px 0px;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 215px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: rgba(16, 24, 38, 0.92);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border: 2px solid var(--pill-accent, var(--accent-gold));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.offscreen-pill[hidden] {
+  display: none;
+}
+
+.offscreen-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--pill-accent, var(--accent-gold));
+  transition: transform 0.08s linear;
+}
+
+.offscreen-icon {
+  font-size: 16px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.offscreen-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 112px;
+}
+
+.offscreen-dist {
+  color: var(--pill-accent, var(--accent-gold));
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+/* 手動ズームコントロール（右下クエストカード上） */
+.zoom-controls {
+  position: fixed;
+  right: max(10px, env(safe-area-inset-right, 0px));
+  bottom: calc(148px + env(safe-area-inset-bottom, 0px));
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.zoom-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  border: 1.5px solid var(--hud-border);
+  background: var(--hud-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 1.08rem;
+  font-weight: 900;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  scale: 1;
+  transition: scale 0.12s ease, border-color 0.16s ease;
+}
+
+.zoom-btn:active {
+  scale: 0.9;
+  border-color: var(--accent-gold);
 }
 
 /* 時代進化フラッシュ */
@@ -550,27 +735,27 @@ body {
   }
 }
 
-/* アップグレードモーダル（ボトムシート） */
+/* アップグレードモーダル（ボトムシート：上半分で3Dキャラと演出が見えるよう58dvhに抑える） */
 .upgrade-modal {
   border: none;
   padding: 0;
   margin: auto auto 0;
   width: 100%;
   max-width: 430px;
-  max-height: 78dvh;
+  max-height: 58dvh;
   background: transparent;
   color: var(--text-main);
   overflow: visible;
 }
 
 .upgrade-modal::backdrop {
-  background: rgba(8, 16, 24, 0.55);
+  background: rgba(8, 16, 24, 0.24);
 }
 
 .upgrade-sheet {
   display: flex;
   flex-direction: column;
-  max-height: 78dvh;
+  max-height: 58dvh;
   background: linear-gradient(180deg, #243448 0%, #182433 100%);
   border: 2px solid rgba(255, 255, 255, 0.22);
   border-bottom: none;

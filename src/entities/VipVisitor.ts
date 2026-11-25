@@ -6,20 +6,21 @@ import type { ToonMaterialPalette } from '../core/ToonMaterials';
  * 黄金の衣装と王冠をまとい、足元の回転オーラと揺れる吹き出しスプライトで存在を知らせる。
  */
 export class VipVisitor {
-  private static readonly POS_X = -1.65;
-  private static readonly POS_Z = 2.25;
   private static readonly INTERACT_RADIUS = 1.15;
-  private static readonly BUBBLE_BASE_Y = 2.08;
-  private static readonly BUBBLE_WIDTH = 2.15;
-  private static readonly BUBBLE_HEIGHT = 0.56;
+  private static readonly BUBBLE_BASE_Y = 2.28;
+  private static readonly BUBBLE_WIDTH = 3.05;
+  private static readonly BUBBLE_HEIGHT = 0.80;
 
   public readonly group = new THREE.Group();
 
+  private readonly posX: number;
+  private readonly posZ: number;
   private readonly bodyPivot = new THREE.Group();
   private readonly rightArm = new THREE.Group();
   private readonly leftArm = new THREE.Group();
   private readonly auraGroup = new THREE.Group();
   private readonly bubbleSprite: THREE.Sprite;
+  private readonly scratchProj = new THREE.Vector3();
 
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
   private readonly ownedMaterials: THREE.Material[] = [];
@@ -28,8 +29,10 @@ export class VipVisitor {
   private active = false;
   private spawnTimer = 0;
 
-  constructor(palette: ToonMaterialPalette) {
-    this.group.position.set(VipVisitor.POS_X, 0, VipVisitor.POS_Z);
+  constructor(palette: ToonMaterialPalette, posX = -1.65, posZ = 2.25) {
+    this.posX = posX;
+    this.posZ = posZ;
+    this.group.position.set(this.posX, 0, this.posZ);
     this.group.visible = false;
 
     // キャラクター本体はアイソメトリックカメラ方向（南東）へ向ける
@@ -180,42 +183,55 @@ export class VipVisitor {
 
   private buildSpeechBubble(): THREE.Sprite {
     const canvas = document.createElement('canvas');
-    canvas.width = 420;
-    canvas.height = 110;
+    canvas.width = 580;
+    canvas.height = 154;
     const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      // 外枠＋吹き出し本体
-      ctx.fillStyle = 'rgba(26, 20, 10, 0.92)';
+      // 外枠＋吹き出し本体（1.42倍サイズ＋高コントラスト縁取り）
+      ctx.fillStyle = 'rgba(20, 16, 8, 0.95)';
       ctx.strokeStyle = '#ffd748';
-      ctx.lineWidth = 5;
+      ctx.lineWidth = 7;
       ctx.beginPath();
-      ctx.roundRect(10, 10, canvas.width - 20, 74, 24);
+      ctx.roundRect(14, 12, canvas.width - 28, 102, 32);
       ctx.fill();
       ctx.stroke();
 
-      // 下部の小さな吹き出し三角
-      ctx.fillStyle = 'rgba(26, 20, 10, 0.92)';
+      // 下部の吹き出し三角
+      ctx.fillStyle = 'rgba(20, 16, 8, 0.95)';
       ctx.beginPath();
-      ctx.moveTo(canvas.width * 0.5 - 12, 82);
-      ctx.lineTo(canvas.width * 0.5 + 12, 82);
-      ctx.lineTo(canvas.width * 0.5, 102);
+      ctx.moveTo(canvas.width * 0.5 - 18, 111);
+      ctx.lineTo(canvas.width * 0.5 + 18, 111);
+      ctx.lineTo(canvas.width * 0.5, 142);
       ctx.closePath();
       ctx.fill();
       ctx.strokeStyle = '#ffd748';
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 6;
       ctx.beginPath();
-      ctx.moveTo(canvas.width * 0.5 - 12, 84);
-      ctx.lineTo(canvas.width * 0.5, 102);
-      ctx.lineTo(canvas.width * 0.5 + 12, 84);
+      ctx.moveTo(canvas.width * 0.5 - 18, 113);
+      ctx.lineTo(canvas.width * 0.5, 142);
+      ctx.lineTo(canvas.width * 0.5 + 18, 113);
       ctx.stroke();
 
-      ctx.fillStyle = '#ffe97d';
-      ctx.font = '900 28px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif';
+      // 太い黒縁取り＋ドロップシャドウ＋黄金文字で視認性を確保
+      ctx.font = '900 40px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('👑 VIPクイズ！3倍フィーバー', canvas.width * 0.5, 48);
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#080602';
+      ctx.lineWidth = 8;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 4;
+      ctx.strokeText('👑 VIP！タップでクイズ', canvas.width * 0.5, 64);
+
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.fillStyle = '#ffef8a';
+      ctx.fillText('👑 VIP！タップでクイズ', canvas.width * 0.5, 64);
     }
 
     const texture = new THREE.CanvasTexture(canvas);
@@ -257,10 +273,50 @@ export class VipVisitor {
     return this.active;
   }
 
+  /** VIPのワールドXZ座標を取得（デバッグスナップショット用） */
+  public getPosition(): { x: number; z: number } {
+    return { x: this.posX, z: this.posZ };
+  }
+
+  /** 画面上のタップ座標がVIP本体または吹き出しにヒットするか判定（ゼロGC） */
+  public hitTestScreen(
+    clientX: number,
+    clientY: number,
+    camera: THREE.Camera,
+    viewportW: number,
+    viewportH: number
+  ): boolean {
+    if (!this.active || viewportW <= 0 || viewportH <= 0) return false;
+
+    // 1. VIP本体中心を画面座標へ投影し、半径 52px 以内をヒット判定
+    this.scratchProj.set(this.posX, 0.82, this.posZ).project(camera);
+    if (this.scratchProj.z >= -1 && this.scratchProj.z <= 1) {
+      const bodySx = (this.scratchProj.x * 0.5 + 0.5) * viewportW;
+      const bodySy = (-this.scratchProj.y * 0.5 + 0.5) * viewportH;
+      const dx = clientX - bodySx;
+      const dy = clientY - bodySy;
+      if (dx * dx + dy * dy <= 52 * 52) {
+        return true;
+      }
+    }
+
+    // 2. 吹き出し中心を画面座標へ投影し、矩形 (|dx| <= 96, |dy| <= 36) をヒット判定
+    this.scratchProj.set(this.posX, this.bubbleSprite.position.y, this.posZ).project(camera);
+    if (this.scratchProj.z >= -1 && this.scratchProj.z <= 1) {
+      const bubbleSx = (this.scratchProj.x * 0.5 + 0.5) * viewportW;
+      const bubbleSy = (-this.scratchProj.y * 0.5 + 0.5) * viewportH;
+      if (Math.abs(clientX - bubbleSx) <= 96 && Math.abs(clientY - bubbleSy) <= 36) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   /** プレイヤーがVIPキャラの近く（半径 1.15 以内）にいるか判定 */
   public isPlayerNear(px: number, pz: number): boolean {
     if (!this.active) return false;
-    return Math.hypot(px - VipVisitor.POS_X, pz - VipVisitor.POS_Z) <= VipVisitor.INTERACT_RADIUS;
+    return Math.hypot(px - this.posX, pz - this.posZ) <= VipVisitor.INTERACT_RADIUS;
   }
 
   /** スプリング出現・手振り・オーラ回転・吹き出し上下動（毎フレーム new ゼロ） */

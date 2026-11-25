@@ -19,8 +19,8 @@ export class IsoCameraController {
   private readonly baseHalfHeight = 8.4;
 
   private eraBaseZoom = 1.0;
-  private territoryZoomFactor = 1.0; // 領地拡大に応じて縮小（1.0 -> 0.68...）
-  private userZoomMultiplier = 1.0;  // ピンチ操作補正（0.72 〜 1.45）
+  private territoryZoomFactor = 1.0; // 領地拡大に応じて縮小（1.0 -> 0.82...）
+  private userZoomMultiplier = 1.0;  // ピンチ／手動ズーム補正（0.45 〜 1.65）
   private smoothedZoom = 1.0;
 
   // 画面シェイク用オフセット（拡張完了などの手触り演出）
@@ -34,7 +34,7 @@ export class IsoCameraController {
       this.baseHalfHeight,
       -this.baseHalfHeight,
       0.5,
-      120
+      180
     );
     this.camera.position.copy(this.viewOffset);
     this.camera.lookAt(this.currentLookAt);
@@ -64,21 +64,43 @@ export class IsoCameraController {
   }
 
   /** 時代基準ズームと解放済み領地の広がりから目標自動ズームアウト値を更新 */
-  public updateTerritoryScale(eraBaseZoom: number, unlockedPlotCount: number, maxGridDist: number): void {
+  public updateTerritoryScale(
+    eraBaseZoom: number,
+    unlockedPlotCount: number,
+    maxGridDist: number,
+    baseGridDist = 1.4
+  ): void {
     this.eraBaseZoom = eraBaseZoom;
-    // タイルが増え、外周へ広がるほど滑らかに引きの視点になる（時代基準ズームと併用）
-    const countPenalty = unlockedPlotCount * 0.022;
-    const radiusPenalty = Math.max(0, maxGridDist - 1.4) * 0.06;
-    this.territoryZoomFactor = THREE.MathUtils.clamp(1.0 - countPenalty - radiusPenalty, 0.62, 1.0);
+    // プレイヤー周辺を見やすく保つため、広大なマップでも引きすぎない下限（0.82）を設定
+    const countPenalty = unlockedPlotCount * 0.012;
+    const radiusPenalty = Math.max(0, maxGridDist - baseGridDist) * 0.025;
+    this.territoryZoomFactor = THREE.MathUtils.clamp(1.0 - countPenalty - radiusPenalty, 0.82, 1.0);
+  }
+
+  /** 時代初期化やリセット時に指定座標へカメラを即座にスナップ */
+  public snapTo(x: number, z: number): void {
+    this.desiredLookAt.set(x, 0, z);
+    this.currentLookAt.copy(this.desiredLookAt);
+    this.camera.position.set(
+      this.currentLookAt.x + this.viewOffset.x,
+      this.currentLookAt.y + this.viewOffset.y,
+      this.currentLookAt.z + this.viewOffset.z
+    );
+    this.camera.lookAt(this.currentLookAt);
   }
 
   /** ユーザーによるピンチ／ホイール補助ズーム倍率変更 */
   public applyUserZoomDelta(scaleFactor: number): void {
     this.userZoomMultiplier = THREE.MathUtils.clamp(
       this.userZoomMultiplier * scaleFactor,
-      0.72,
-      1.45
+      0.45,
+      1.65
     );
+  }
+
+  /** 現在のユーザー手動ズーム倍率を取得 */
+  public getUserZoomMultiplier(): number {
+    return this.userZoomMultiplier;
   }
 
   /** 心地よい短時間カメラシェイクを発生 */
@@ -89,14 +111,14 @@ export class IsoCameraController {
 
   /** 毎フレーム更新（ゼロアロケーション） */
   public update(dt: number, targetPosition: THREE.Vector3): void {
-    // プレイヤー位置を中心に少しだけ島中央へ寄せると全体が見やすい
+    // 広い浮島でもプレイヤーを1:1でしっかり追従する
     this.desiredLookAt.set(
-      targetPosition.x * 0.72,
+      targetPosition.x,
       0,
-      targetPosition.z * 0.72
+      targetPosition.z
     );
 
-    const followLerp = 1 - Math.exp(-7.5 * dt);
+    const followLerp = 1 - Math.exp(-6.8 * dt);
     this.currentLookAt.lerp(this.desiredLookAt, followLerp);
 
     const targetZoom = this.eraBaseZoom * this.territoryZoomFactor * this.userZoomMultiplier;

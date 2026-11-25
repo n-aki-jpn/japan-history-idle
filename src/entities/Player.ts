@@ -1,10 +1,24 @@
 import * as THREE from 'three';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
-import type { EraConfig } from '../types/game';
+import { ITEM_DEFS } from '../data/items';
+import {
+  getGatherSwingSpeedMult,
+  getPlayerCarryCapacity,
+  getPlayerMoveSpeed,
+} from '../data/upgrades';
+import type { EraConfig, ItemId } from '../types/game';
+import { MultiItemInstancedPool } from '../world/ItemStackRenderer';
+import { createToolRig, ToolActionController, type ToolActionKind, type ToolRig } from '../world/ToolAction';
+
+/** プレイヤーが背中に背負う荷物の1スロット */
+export interface CarriedCargoEntry {
+  itemId: ItemId;
+  value: number;
+}
 
 /**
  * プレイヤーちびキャラ（時代別衣装：貫頭衣 / 着物＋ちょんまげ / 洋装＋帽子 / テックウェア）と
- * 移動加速度に応じて遅れてしなる背中の荷物スタック（InstancedMesh）。
+ * 移動加速度に応じて遅れてしなる背中のアイテム種別別荷物スタック（MultiItemInstancedPool）。
  * 時代進化時は新しいインスタンスを生成し、旧インスタンスを dispose() する。
  */
 export class PlayerController {
@@ -17,12 +31,40 @@ export class PlayerController {
   private readonly leftLeg = new THREE.Group();
   private readonly rightLeg = new THREE.Group();
 
-  public readonly cargoInstancedMesh: THREE.InstancedMesh;
-  private readonly maxVisualStack = 40;
+  private readonly cargoPool: MultiItemInstancedPool;
+  public readonly cargoGroup: THREE.Group;
+  public readonly dustGroup = new THREE.Group();
+  private readonly maxVisualStack = 72;
 
-  private maxCapacity = 10;
-  private moveSpeed = 5.4;
-  private readonly carriedValues: number[] = [];
+  private maxCapacity = 5;
+  private moveSpeed = 5.2;
+  private currentSpeedLevel = 1;
+  private readonly carriedItems: CarriedCargoEntry[] = [];
+
+  private static readonly DUST_POOL_SIZE = 36;
+  private static readonly SPARKLE_POOL_SIZE = 20;
+  private readonly dustMesh: THREE.InstancedMesh;
+  private readonly sparkleMesh: THREE.InstancedMesh;
+  private readonly dustActive = new Uint8Array(PlayerController.DUST_POOL_SIZE);
+  private readonly dustAge = new Float32Array(PlayerController.DUST_POOL_SIZE);
+  private readonly dustMaxAge = new Float32Array(PlayerController.DUST_POOL_SIZE);
+  private readonly dustPos = new Float32Array(PlayerController.DUST_POOL_SIZE * 3);
+  private readonly dustVel = new Float32Array(PlayerController.DUST_POOL_SIZE * 3);
+  private readonly dustScale = new Float32Array(PlayerController.DUST_POOL_SIZE);
+  private readonly sparkleActive = new Uint8Array(PlayerController.SPARKLE_POOL_SIZE);
+  private readonly sparkleAge = new Float32Array(PlayerController.SPARKLE_POOL_SIZE);
+  private readonly sparkleMaxAge = new Float32Array(PlayerController.SPARKLE_POOL_SIZE);
+  private readonly sparklePos = new Float32Array(PlayerController.SPARKLE_POOL_SIZE * 3);
+  private readonly sparkleVel = new Float32Array(PlayerController.SPARKLE_POOL_SIZE * 3);
+  private readonly sparkleScale = new Float32Array(PlayerController.SPARKLE_POOL_SIZE);
+  private readonly sparkleRot = new Float32Array(PlayerController.SPARKLE_POOL_SIZE);
+  private dustCursor = 0;
+  private sparkleCursor = 0;
+  private dustSpawnAccum = 0;
+  private sparkleSpawnAccum = 0;
+  private prevDustHadActive = false;
+  private prevSparkleHadActive = false;
+  private readonly hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 
   private walkCycle = 0;
   private facingAngle = Math.PI * 0.25;
@@ -36,20 +78,50 @@ export class PlayerController {
   private swayVelZ = 0;
 
   private readonly dummyObj = new THREE.Object3D();
-  private readonly hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
+  private readonly toolRig: ToolRig;
+  private readonly toolAction = new ToolActionController();
+  private pendingHitKind: ToolActionKind | null = null;
+  private toolTargetDist = 1.5;
 
   constructor(palette: ToonMaterialPalette, era: EraConfig) {
     this.buildChibiCharacter(palette, era);
+    this.toolRig = createToolRig(palette, (g) => this.geo(g));
+    this.rightArm.add(this.toolRig.root);
 
-    const cargoGeometry = new THREE.BoxGeometry(0.42, 0.14, 0.26);
-    this.ownedGeometries.push(cargoGeometry);
-    const cargoMat = palette.toon('player_cargo', era.cargoColor, 0x222222, 0.12);
-    this.cargoInstancedMesh = new THREE.InstancedMesh(cargoGeometry, cargoMat, this.maxVisualStack);
-    this.cargoInstancedMesh.castShadow = true;
-    this.cargoInstancedMesh.frustumCulled = false;
-    for (let i = 0; i < this.maxVisualStack; i++) this.cargoInstancedMesh.setMatrixAt(i, this.hiddenMatrix);
-    this.cargoInstancedMesh.instanceMatrix.needsUpdate = true;
+    this.cargoPool = new MultiItemInstancedPool(palette, this.maxVisualStack, era.cargoColor, true);
+    this.cargoGroup = this.cargoPool.group;
+
+    // 移動足元の土埃・スピードきらめきパーティクルプール（ゼロGC）
+    const dustGeo = this.geo(new THREE.SphereGeometry(0.11, 7, 5));
+    const dustMat = palette.basic('player_dash_dust', {
+      color: 0xf4ead5,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    this.dustMesh = new THREE.InstancedMesh(dustGeo, dustMat, PlayerController.DUST_POOL_SIZE);
+    this.dustMesh.frustumCulled = false;
+    for (let i = 0; i < PlayerController.DUST_POOL_SIZE; i++) {
+      this.dustMesh.setMatrixAt(i, this.hiddenMatrix);
+    }
+    this.dustMesh.instanceMatrix.needsUpdate = true;
+
+    const sparkleGeo = this.geo(new THREE.OctahedronGeometry(0.08, 0));
+    const sparkleMat = palette.basic('player_speed_sparkle', {
+      color: 0x7ff3ff,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    this.sparkleMesh = new THREE.InstancedMesh(sparkleGeo, sparkleMat, PlayerController.SPARKLE_POOL_SIZE);
+    this.sparkleMesh.frustumCulled = false;
+    for (let i = 0; i < PlayerController.SPARKLE_POOL_SIZE; i++) {
+      this.sparkleMesh.setMatrixAt(i, this.hiddenMatrix);
+    }
+    this.sparkleMesh.instanceMatrix.needsUpdate = true;
+
+    this.dustGroup.add(this.dustMesh, this.sparkleMesh);
   }
 
   private geo<T extends THREE.BufferGeometry>(g: T): T {
@@ -140,14 +212,20 @@ export class PlayerController {
     mkLimb(this.rightLeg, legMat, 0.12, 0.22, -0.1);
   }
 
-  /** 強化レベルを反映（背中容量・移動速度） */
-  public setUpgradeLevels(carryLevel: number, speedLevel: number): void {
-    this.maxCapacity = Math.min(this.maxVisualStack, 10 + (carryLevel - 1) * 4);
-    this.moveSpeed = 5.4 * (1 + (speedLevel - 1) * 0.14);
+  /** 強化レベルを反映（背中容量・移動速度・採取スイング速度） */
+  public setUpgradeLevels(carryLevel: number, speedLevel: number, gatherPowerLevel = 1): void {
+    this.maxCapacity = Math.min(this.maxVisualStack, getPlayerCarryCapacity(carryLevel));
+    this.moveSpeed = getPlayerMoveSpeed(speedLevel);
+    this.currentSpeedLevel = Math.max(1, Math.floor(speedLevel));
+    this.toolAction.setSpeedMultiplier(getGatherSwingSpeedMult(gatherPowerLevel));
+  }
+
+  public getMoveSpeed(): number {
+    return this.moveSpeed;
   }
 
   public getCarryCount(): number {
-    return this.carriedValues.length;
+    return this.carriedItems.length;
   }
 
   public getMaxCapacity(): number {
@@ -155,33 +233,144 @@ export class PlayerController {
   }
 
   public isFull(): boolean {
-    return this.carriedValues.length >= this.maxCapacity;
+    return this.carriedItems.length >= this.maxCapacity;
   }
 
   public clearCargo(): void {
-    this.carriedValues.length = 0;
+    this.carriedItems.length = 0;
+    this.updateCargoStackMatrices();
   }
 
   public getStackTopWorldPosition(out: THREE.Vector3): THREE.Vector3 {
-    const idx = this.carriedValues.length;
+    let totalHeight = 0;
+    const count = Math.min(this.carriedItems.length, this.maxVisualStack);
+    for (let i = 0; i < count; i++) {
+      const entry = this.carriedItems[i];
+      if (entry) {
+        totalHeight += ITEM_DEFS[entry.itemId].stackHeight;
+      }
+    }
     const backX = -Math.sin(this.facingAngle) * 0.26;
     const backZ = -Math.cos(this.facingAngle) * 0.26;
-    return out.set(this.position.x + backX, this.position.y + 0.62 + idx * 0.145, this.position.z + backZ);
+    return out.set(this.position.x + backX, this.position.y + 0.62 + totalHeight, this.position.z + backZ);
   }
 
-  public pushCargo(currencyValue: number): boolean {
-    if (this.carriedValues.length >= this.maxCapacity) return false;
-    this.carriedValues.push(currencyValue);
+  public pushCargo(currencyValue: number, itemId: ItemId = 'crop'): boolean {
+    if (this.carriedItems.length >= this.maxCapacity) return false;
+    this.carriedItems.push({ itemId, value: currencyValue });
     return true;
   }
 
   public popCargo(): number | null {
-    const val = this.carriedValues.pop();
-    return val !== undefined ? val : null;
+    const entry = this.carriedItems.pop();
+    return entry !== undefined ? entry.value : null;
+  }
+
+  public popCargoEntry(): { itemId: ItemId; value: number } | null {
+    const entry = this.carriedItems.pop();
+    return entry !== undefined ? entry : null;
+  }
+
+  /** スタック上から走査して一致する最上位のアイテムを取り出す */
+  public popCargoByItem(itemId: ItemId): { itemId: ItemId; value: number } | null {
+    for (let i = this.carriedItems.length - 1; i >= 0; i--) {
+      const entry = this.carriedItems[i];
+      if (entry && entry.itemId === itemId) {
+        this.carriedItems.splice(i, 1);
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  public countCargoByItem(itemId: ItemId): number {
+    let count = 0;
+    for (let i = 0; i < this.carriedItems.length; i++) {
+      if (this.carriedItems[i]?.itemId === itemId) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  public hasCargoItem(itemId: ItemId): boolean {
+    for (let i = 0; i < this.carriedItems.length; i++) {
+      if (this.carriedItems[i]?.itemId === itemId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public getTopCargoItem(): ItemId | null {
+    if (this.carriedItems.length === 0) return null;
+    const top = this.carriedItems[this.carriedItems.length - 1];
+    return top ? top.itemId : null;
+  }
+
+  public getCarriedItemsSnapshot(): ItemId[] {
+    const snapshot: ItemId[] = [];
+    for (let i = 0; i < this.carriedItems.length; i++) {
+      const entry = this.carriedItems[i];
+      if (entry) snapshot.push(entry.itemId);
+    }
+    return snapshot;
+  }
+
+  public restoreCargoItems(items: ItemId[], defaultVal = 1): void {
+    this.carriedItems.length = 0;
+    for (let i = 0; i < items.length; i++) {
+      if (this.carriedItems.length >= this.maxCapacity) break;
+      const itemId = items[i];
+      if (itemId) {
+        this.carriedItems.push({ itemId, value: defaultVal });
+      }
+    }
+    this.updateCargoStackMatrices();
   }
 
   public triggerHarvestSwing(): void {
     this.harvestSwingTimer = 0.22;
+  }
+
+  /** 時代初期化時などにプレイヤー位置と移動慣性をリセット */
+  public setPosition(x: number, z: number): void {
+    this.position.set(x, 0, z);
+    this.group.position.copy(this.position);
+    this.velX = 0;
+    this.velZ = 0;
+    this.swayX = 0;
+    this.swayZ = 0;
+    this.swayVelX = 0;
+    this.swayVelZ = 0;
+    this.resetDashParticles();
+    this.updateCargoStackMatrices();
+  }
+
+  /** 近接ツールアクションの対象座標を設定 */
+  public setToolActionTarget(kind: ToolActionKind, targetX: number, targetZ: number): void {
+    this.toolTargetDist = Math.max(
+      0.6,
+      Math.min(2.8, Math.hypot(targetX - this.position.x, targetZ - this.position.z))
+    );
+    this.toolAction.setTarget(kind, targetX, targetZ);
+  }
+
+  /** ツールアクション対象を解除 */
+  public clearToolActionTarget(): void {
+    this.toolAction.clearTarget();
+  }
+
+  /** このフレームで発生したツールヒット種別を消費して返す */
+  public consumeToolHit(): ToolActionKind | null {
+    const kind = this.pendingHitKind;
+    this.pendingHitKind = null;
+    return kind;
+  }
+
+  /** 現在実行中のツールアクション種別を取得 */
+  public getActiveToolAction(): ToolActionKind {
+    return this.toolAction.getActiveKind();
   }
 
   /** 毎フレームの移動・歩行モーション・背中スタック慣性しなり更新 */
@@ -207,14 +396,26 @@ export class PlayerController {
     clampPosition(prevX, prevZ, prevX + this.velX * dt, prevZ + this.velZ * dt, this.position);
     this.group.position.copy(this.position);
 
+    const pose = this.toolAction.update(dt, this.position.x, this.position.z);
+    if (pose.hitTriggered) {
+      this.pendingHitKind = pose.visibleTool !== 'none' ? pose.visibleTool : this.toolAction.getActiveKind();
+    }
+    this.toolRig.setVisibleTool(pose.visibleTool);
+    this.toolRig.setThrustOffset(pose.toolOffsetZ);
+    if (pose.visibleTool === 'laser_beam') {
+      this.toolRig.setBeamLength(this.toolTargetDist);
+    }
+
     const actualSpeed = Math.hypot(this.velX, this.velZ);
     const relax = 1 - Math.exp(-12 * dt);
     if (moveMagnitude > 0.05 && actualSpeed > 0.15) {
-      const targetAngle = Math.atan2(this.velX, this.velZ);
-      let diff = targetAngle - this.facingAngle;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.facingAngle += diff * (1 - Math.exp(-14 * dt));
+      if (!(pose.active && pose.desiredFacingAngle !== null && moveMagnitude <= 0.35)) {
+        const targetAngle = Math.atan2(this.velX, this.velZ);
+        let diff = targetAngle - this.facingAngle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.facingAngle += diff * (1 - Math.exp(-14 * dt));
+      }
 
       this.walkCycle += dt * (8 + moveMagnitude * 7);
       this.bodyPivot.position.y = Math.abs(Math.sin(this.walkCycle)) * 0.09;
@@ -234,11 +435,31 @@ export class PlayerController {
       this.rightArm.rotation.x = THREE.MathUtils.lerp(this.rightArm.rotation.x, 0, relax);
     }
 
-    if (this.harvestSwingTimer > 0) {
-      this.harvestSwingTimer = Math.max(0, this.harvestSwingTimer - dt);
-      this.rightArm.rotation.x = -Math.sin((this.harvestSwingTimer / 0.22) * Math.PI) * 1.45;
+    if (pose.active && pose.desiredFacingAngle !== null) {
+      const shouldSnapFace = moveMagnitude <= 0.35 || pose.hitTriggered || pose.bodyLeanX > 0.05;
+      if (shouldSnapFace) {
+        let diff = pose.desiredFacingAngle - this.facingAngle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const turnRate = moveMagnitude <= 0.35 ? 18 : 10;
+        this.facingAngle += diff * (1 - Math.exp(-turnRate * dt));
+      }
     }
-    this.bodyPivot.rotation.y = this.facingAngle;
+
+    if (pose.active) {
+      this.rightArm.rotation.x = pose.rightArmRotX;
+      this.rightArm.rotation.z = pose.rightArmRotZ;
+      this.bodyPivot.rotation.x = THREE.MathUtils.lerp(this.bodyPivot.rotation.x, pose.bodyLeanX, 1 - Math.exp(-20 * dt));
+      this.bodyPivot.rotation.y = this.facingAngle + pose.torsoTwistY;
+    } else {
+      if (this.harvestSwingTimer > 0) {
+        this.harvestSwingTimer = Math.max(0, this.harvestSwingTimer - dt);
+        this.rightArm.rotation.x = -Math.sin((this.harvestSwingTimer / 0.22) * Math.PI) * 1.45;
+      }
+      this.rightArm.rotation.z = THREE.MathUtils.lerp(this.rightArm.rotation.z, 0, relax);
+      this.bodyPivot.rotation.x = THREE.MathUtils.lerp(this.bodyPivot.rotation.x, 0, relax);
+      this.bodyPivot.rotation.y = this.facingAngle;
+    }
 
     // 二次アニメーション（バネ減衰系）
     const stiffness = 62;
@@ -251,39 +472,222 @@ export class PlayerController {
     this.swayZ = THREE.MathUtils.clamp(this.swayZ + this.swayVelZ * dt, -0.55, 0.55);
 
     this.updateCargoStackMatrices();
+
+    // ダッシュ時の足元土埃＆移動速度Lv2+でのきらめき放出
+    if (actualSpeed > 1.2 && moveMagnitude > 0.25) {
+      const lvl = this.currentSpeedLevel;
+      const moveFactor = Math.min(1.4, 0.4 + moveMagnitude * 0.9);
+      const dustRate = (9 + (lvl - 1) * 3.5) * moveFactor;
+      this.dustSpawnAccum += dt * dustRate;
+      let spawnedDust = 0;
+      while (this.dustSpawnAccum >= 1 && spawnedDust < 3) {
+        this.dustSpawnAccum -= 1;
+        this.spawnDustPuff(lvl);
+        spawnedDust++;
+      }
+      if (this.dustSpawnAccum > 2) this.dustSpawnAccum = 2;
+
+      if (lvl >= 2) {
+        const sparkleRate = (5 + (lvl - 2) * 3.2) * moveFactor;
+        this.sparkleSpawnAccum += dt * sparkleRate;
+        const burstCount = lvl >= 7 ? 3 : lvl >= 4 ? 2 : 1;
+        let spawnedBurst = 0;
+        while (this.sparkleSpawnAccum >= 1 && spawnedBurst < 2) {
+          this.sparkleSpawnAccum -= 1;
+          for (let b = 0; b < burstCount; b++) {
+            this.spawnSpeedSparkle(lvl);
+          }
+          spawnedBurst++;
+        }
+        if (this.sparkleSpawnAccum > 2) this.sparkleSpawnAccum = 2;
+      }
+    } else {
+      this.dustSpawnAccum = 0;
+      this.sparkleSpawnAccum = 0;
+    }
+
+    this.updateDashParticles(dt);
+  }
+
+  private resetDashParticles(): void {
+    this.dustSpawnAccum = 0;
+    this.sparkleSpawnAccum = 0;
+    this.dustActive.fill(0);
+    this.sparkleActive.fill(0);
+    for (let i = 0; i < PlayerController.DUST_POOL_SIZE; i++) {
+      this.dustMesh.setMatrixAt(i, this.hiddenMatrix);
+    }
+    for (let i = 0; i < PlayerController.SPARKLE_POOL_SIZE; i++) {
+      this.sparkleMesh.setMatrixAt(i, this.hiddenMatrix);
+    }
+    this.dustMesh.instanceMatrix.needsUpdate = true;
+    this.sparkleMesh.instanceMatrix.needsUpdate = true;
+    this.prevDustHadActive = false;
+    this.prevSparkleHadActive = false;
+  }
+
+  private spawnDustPuff(speedLevel: number): void {
+    const idx = this.dustCursor;
+    this.dustCursor = (this.dustCursor + 1) % PlayerController.DUST_POOL_SIZE;
+
+    const backSin = -Math.sin(this.facingAngle);
+    const backCos = -Math.cos(this.facingAngle);
+    const jitterX = (Math.random() - 0.5) * 0.28;
+    const jitterZ = (Math.random() - 0.5) * 0.28;
+
+    this.dustActive[idx] = 1;
+    this.dustAge[idx] = 0;
+    this.dustMaxAge[idx] = 0.34 + Math.random() * 0.14;
+    this.dustPos[idx * 3] = this.position.x + backSin * 0.26 + jitterX;
+    this.dustPos[idx * 3 + 1] = 0.08 + Math.random() * 0.06;
+    this.dustPos[idx * 3 + 2] = this.position.z + backCos * 0.26 + jitterZ;
+
+    const drift = 0.45 + (speedLevel - 1) * 0.08;
+    this.dustVel[idx * 3] = backSin * drift + (Math.random() - 0.5) * 0.45;
+    this.dustVel[idx * 3 + 1] = 0.42 + Math.random() * 0.32;
+    this.dustVel[idx * 3 + 2] = backCos * drift + (Math.random() - 0.5) * 0.45;
+
+    this.dustScale[idx] = (0.78 + (speedLevel - 1) * 0.13) * (0.85 + Math.random() * 0.3);
+  }
+
+  private spawnSpeedSparkle(speedLevel: number): void {
+    const idx = this.sparkleCursor;
+    this.sparkleCursor = (this.sparkleCursor + 1) % PlayerController.SPARKLE_POOL_SIZE;
+
+    const backSin = -Math.sin(this.facingAngle);
+    const backCos = -Math.cos(this.facingAngle);
+    this.sparkleActive[idx] = 1;
+    this.sparkleAge[idx] = 0;
+    this.sparkleMaxAge[idx] = 0.28 + Math.random() * 0.14;
+    this.sparklePos[idx * 3] = this.position.x + backSin * 0.22 + (Math.random() - 0.5) * 0.42;
+    this.sparklePos[idx * 3 + 1] = 0.14 + Math.random() * 0.48;
+    this.sparklePos[idx * 3 + 2] = this.position.z + backCos * 0.22 + (Math.random() - 0.5) * 0.42;
+
+    const trail = 0.7 + (speedLevel - 2) * 0.12;
+    this.sparkleVel[idx * 3] = backSin * trail + (Math.random() - 0.5) * 0.8;
+    this.sparkleVel[idx * 3 + 1] = 0.75 + Math.random() * 0.65;
+    this.sparkleVel[idx * 3 + 2] = backCos * trail + (Math.random() - 0.5) * 0.8;
+
+    this.sparkleScale[idx] = 0.72 + Math.min(0.65, (speedLevel - 2) * 0.08) + Math.random() * 0.25;
+    this.sparkleRot[idx] = Math.random() * Math.PI * 2;
+  }
+
+  private updateDashParticles(dt: number): void {
+    let anyDust = false;
+    for (let i = 0; i < PlayerController.DUST_POOL_SIZE; i++) {
+      if (this.dustActive[i] === 0) {
+        if (this.prevDustHadActive) {
+          this.dustMesh.setMatrixAt(i, this.hiddenMatrix);
+        }
+        continue;
+      }
+      const age = (this.dustAge[i] ?? 0) + dt;
+      const maxAge = this.dustMaxAge[i] ?? 0.4;
+      if (age >= maxAge) {
+        this.dustActive[i] = 0;
+        this.dustMesh.setMatrixAt(i, this.hiddenMatrix);
+        continue;
+      }
+      anyDust = true;
+      this.dustAge[i] = age;
+      const baseIdx = i * 3;
+      const px = (this.dustPos[baseIdx] ?? 0) + (this.dustVel[baseIdx] ?? 0) * dt;
+      const py = (this.dustPos[baseIdx + 1] ?? 0) + (this.dustVel[baseIdx + 1] ?? 0) * dt;
+      const pz = (this.dustPos[baseIdx + 2] ?? 0) + (this.dustVel[baseIdx + 2] ?? 0) * dt;
+      this.dustPos[baseIdx] = px;
+      this.dustPos[baseIdx + 1] = py;
+      this.dustPos[baseIdx + 2] = pz;
+
+      const t = age / maxAge;
+      const s = (this.dustScale[i] ?? 1) * Math.sin(t * Math.PI) * (1.15 - t * 0.35);
+      this.dummyObj.position.set(px, py, pz);
+      this.dummyObj.rotation.set(0, t * 2.2, 0);
+      this.dummyObj.scale.setScalar(Math.max(0.01, s));
+      this.dummyObj.updateMatrix();
+      this.dustMesh.setMatrixAt(i, this.dummyObj.matrix);
+    }
+    if (anyDust || this.prevDustHadActive) {
+      this.dustMesh.instanceMatrix.needsUpdate = true;
+    }
+    this.prevDustHadActive = anyDust;
+
+    let anySparkle = false;
+    for (let i = 0; i < PlayerController.SPARKLE_POOL_SIZE; i++) {
+      if (this.sparkleActive[i] === 0) {
+        if (this.prevSparkleHadActive) {
+          this.sparkleMesh.setMatrixAt(i, this.hiddenMatrix);
+        }
+        continue;
+      }
+      const age = (this.sparkleAge[i] ?? 0) + dt;
+      const maxAge = this.sparkleMaxAge[i] ?? 0.34;
+      if (age >= maxAge) {
+        this.sparkleActive[i] = 0;
+        this.sparkleMesh.setMatrixAt(i, this.hiddenMatrix);
+        continue;
+      }
+      anySparkle = true;
+      this.sparkleAge[i] = age;
+      const baseIdx = i * 3;
+      const px = (this.sparklePos[baseIdx] ?? 0) + (this.sparkleVel[baseIdx] ?? 0) * dt;
+      const py = (this.sparklePos[baseIdx + 1] ?? 0) + (this.sparkleVel[baseIdx + 1] ?? 0) * dt;
+      const pz = (this.sparklePos[baseIdx + 2] ?? 0) + (this.sparkleVel[baseIdx + 2] ?? 0) * dt;
+      this.sparklePos[baseIdx] = px;
+      this.sparklePos[baseIdx + 1] = py;
+      this.sparklePos[baseIdx + 2] = pz;
+
+      const t = age / maxAge;
+      const env = t < 0.25 ? t / 0.25 : (1 - t) / 0.75;
+      const s = (this.sparkleScale[i] ?? 1) * Math.max(0.01, env);
+      const rot = (this.sparkleRot[i] ?? 0) + age * 9.5;
+      this.dummyObj.position.set(px, py, pz);
+      this.dummyObj.rotation.set(rot * 0.7, rot, rot * 0.4);
+      this.dummyObj.scale.setScalar(s);
+      this.dummyObj.updateMatrix();
+      this.sparkleMesh.setMatrixAt(i, this.dummyObj.matrix);
+    }
+    if (anySparkle || this.prevSparkleHadActive) {
+      this.sparkleMesh.instanceMatrix.needsUpdate = true;
+    }
+    this.prevSparkleHadActive = anySparkle;
   }
 
   private updateCargoStackMatrices(): void {
-    const count = Math.min(this.carriedValues.length, this.maxVisualStack);
+    this.cargoPool.beginFrame();
+    const count = Math.min(this.carriedItems.length, this.maxVisualStack);
     const backOffsetX = -Math.sin(this.facingAngle) * 0.26;
     const backOffsetZ = -Math.cos(this.facingAngle) * 0.26;
     const bodyBounceY = this.bodyPivot.position.y;
+    let stackY = 0;
 
-    for (let i = 0; i < this.maxVisualStack; i++) {
-      if (i >= count) {
-        this.cargoInstancedMesh.setMatrixAt(i, this.hiddenMatrix);
-        continue;
-      }
-      const heightFactor = Math.pow((i + 1) / 6, 1.32);
+    for (let i = 0; i < count; i++) {
+      const entry = this.carriedItems[i];
+      if (!entry) continue;
+      const itemHeight = ITEM_DEFS[entry.itemId].stackHeight;
+      const heightFactor = Math.min(2.6, Math.pow((i + 1) / 7, 1.18));
       const bendX = this.swayX * heightFactor;
       const bendZ = this.swayZ * heightFactor;
 
       this.dummyObj.position.set(
         this.position.x + backOffsetX + bendX,
-        this.position.y + 0.62 + bodyBounceY + i * 0.145,
+        this.position.y + 0.62 + bodyBounceY + stackY + itemHeight * 0.5,
         this.position.z + backOffsetZ + bendZ
       );
       this.dummyObj.rotation.set(bendZ * 0.55, this.facingAngle + (i % 2 === 0 ? 0.05 : -0.05), -bendX * 0.55);
       this.dummyObj.scale.set(1, 1, 1);
       this.dummyObj.updateMatrix();
-      this.cargoInstancedMesh.setMatrixAt(i, this.dummyObj.matrix);
+      this.cargoPool.pushInstance(entry.itemId, this.dummyObj.matrix);
+      stackY += itemHeight;
     }
-    this.cargoInstancedMesh.instanceMatrix.needsUpdate = true;
+    this.cargoPool.endFrame();
   }
 
   public dispose(): void {
     for (const geo of this.ownedGeometries) geo.dispose();
     this.ownedGeometries.length = 0;
-    this.cargoInstancedMesh.dispose();
+    this.dustMesh.dispose();
+    this.sparkleMesh.dispose();
+    this.dustGroup.clear();
+    this.cargoPool.dispose();
   }
 }

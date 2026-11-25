@@ -218,6 +218,31 @@ export class JuiceSystem {
     this.playScheduledTone(587.33, 659.25, 0.08, 0.18, 'sine', 0.1);
   }
 
+  /** キャラ＆スタッフ強化時のレベルアップ演出音（上昇アルペジオ＋きらめき倍音） */
+  public playLevelUp(): void {
+    this.haptic('medium');
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state !== 'running') return;
+
+    // 明るい上昇アルペジオ（C5 - E5 - G5 - C6 - E6）
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    notes.forEach((freq, idx) => {
+      const startOffset = idx * 0.048;
+      const isLast = idx === notes.length - 1;
+      this.playScheduledTone(
+        freq,
+        freq * 1.015,
+        startOffset,
+        isLast ? 0.34 : 0.16,
+        'triangle',
+        isLast ? 0.14 : 0.11
+      );
+    });
+    // きらめく高音倍音シマー（G6 -> C7）
+    this.playScheduledTone(1567.98, 2093.0, 0.14, 0.28, 'sine', 0.075);
+    this.playScheduledTone(2093.0, 2637.02, 0.2, 0.26, 'sine', 0.055);
+  }
+
   /** オフライン放置収益受取時の祝福チャイム */
   public playOfflineClaim(): void {
     this.haptic('medium');
@@ -225,6 +250,76 @@ export class JuiceSystem {
     notes.forEach((freq, idx) => {
       this.playScheduledTone(freq, freq * 1.015, idx * 0.06, 0.24, 'triangle', 0.13);
     });
+  }
+
+  /** 石斧の伐採ヒット音（乾いた木質ノック＋Light振動） */
+  public playAxeChopHit(): void {
+    this.haptic('light');
+    this.playScheduledTone(210, 95, 0, 0.065, 'triangle', 0.13);
+    this.playScheduledTone(520, 260, 0, 0.032, 'sine', 0.06);
+  }
+
+  /** 伐採完了で木が倒れる音（きしみ降下＋地響き＋Medium振動） */
+  public playTreeFall(): void {
+    this.haptic('medium');
+    this.playScheduledTone(340, 130, 0, 0.22, 'sawtooth', 0.055);
+    this.playScheduledTone(120, 45, 0.14, 0.16, 'sine', 0.16);
+  }
+
+  /** 槍での狩猟ヒット音（鋭い突き＋Light振動） */
+  public playSpearHit(): void {
+    this.haptic('light');
+    this.playScheduledTone(680, 220, 0, 0.06, 'triangle', 0.11);
+    this.playScheduledTone(190, 85, 0.01, 0.055, 'sine', 0.12);
+  }
+
+  /** イノシシ討伐完了のコミカルで弾むポップ音（Medium振動） */
+  public playBoarDefeat(): void {
+    this.haptic('medium');
+    this.playScheduledTone(320, 660, 0, 0.085, 'triangle', 0.12);
+    this.playScheduledTone(540, 880, 0.055, 0.11, 'sine', 0.13);
+  }
+
+  /** ツルハシ採掘ヒット音（硬質な金属クリンク＋Light振動） */
+  public playPickaxeHit(): void {
+    this.haptic('light');
+    this.playScheduledTone(1480, 920, 0, 0.055, 'triangle', 0.11);
+    this.playScheduledTone(2280, 1860, 0.008, 0.075, 'sine', 0.075);
+    this.playScheduledTone(260, 110, 0, 0.045, 'triangle', 0.1);
+  }
+
+  /** 鉱石・岩塊の破砕完了音（ザクッとした砕け音＋Medium振動） */
+  public playRockBreak(): void {
+    this.haptic('medium');
+    this.playScheduledTone(170, 52, 0, 0.16, 'sine', 0.15);
+    this.playScheduledTone(420, 140, 0, 0.09, 'sawtooth', 0.07);
+    this.playScheduledTone(310, 110, 0.04, 0.1, 'triangle', 0.1);
+    this.playScheduledTone(560, 210, 0.075, 0.085, 'triangle', 0.085);
+  }
+
+  /** 鮮魚釣り上げ完了音（水しぶきの泡＋明るいチャイム＋Medium振動） */
+  public playFishCatch(): void {
+    this.haptic('medium');
+    this.playScheduledTone(340, 620, 0, 0.06, 'sine', 0.1);
+    this.playScheduledTone(480, 860, 0.045, 0.07, 'sine', 0.1);
+    this.playScheduledTone(783.99, 1046.5, 0.09, 0.13, 'triangle', 0.12);
+    this.playScheduledTone(1046.5, 1318.51, 0.14, 0.16, 'sine', 0.11);
+  }
+
+  /** 令和レーザー採掘パルス音（SFビーム照射＋Light振動） */
+  public playLaserZap(): void {
+    this.haptic('light');
+    this.playScheduledTone(1320, 420, 0, 0.075, 'sawtooth', 0.065);
+    this.playScheduledTone(1980, 880, 0.005, 0.065, 'sine', 0.085);
+  }
+
+  /** 交易船・蒸気機関車・スマート便の出荷発進SE（祝祭汽笛・チャイム＋Heavy振動） */
+  public playShipmentDepart(): void {
+    this.haptic('heavy');
+    this.playScheduledTone(220, 224, 0, 0.32, 'triangle', 0.14);
+    this.playScheduledTone(330, 336, 0.015, 0.30, 'sawtooth', 0.06);
+    this.playScheduledTone(587.33, 596, 0.14, 0.22, 'triangle', 0.12);
+    this.playScheduledTone(880, 892, 0.21, 0.28, 'sine', 0.12);
   }
 
   private playTone(

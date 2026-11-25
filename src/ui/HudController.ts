@@ -52,6 +52,8 @@ export class HudController {
   private readonly upgradeClose = document.getElementById('upgrade-close') as HTMLButtonElement;
   private readonly upgradeCurrencyEl = document.getElementById('upgrade-currency')!;
   private readonly upgradeListEl = document.getElementById('upgrade-list')!;
+  private readonly zoomInBtn = document.getElementById('zoom-in-btn') as HTMLButtonElement | null;
+  private readonly zoomOutBtn = document.getElementById('zoom-out-btn') as HTMLButtonElement | null;
 
   private lastCurrency = -1;
   private lastCarry = -1;
@@ -74,6 +76,8 @@ export class HudController {
 
   private currentCurrencyUnit = '俵';
   private currentCurrencyIcon = '🌾';
+  private defaultResourceIcon = '🌾';
+  private lastCarryIcon = '';
 
   private readonly onPurchaseUpgrade: (id: string) => void;
 
@@ -84,6 +88,8 @@ export class HudController {
     onToggleAiAuto: () => void;
     onEvolveEra: () => void;
     onQuestTap: () => void;
+    onZoomIn?: () => void;
+    onZoomOut?: () => void;
   }) {
     this.onPurchaseUpgrade = callbacks.onPurchaseUpgrade;
 
@@ -122,11 +128,19 @@ export class HudController {
     this.questButton.addEventListener('click', () => {
       callbacks.onQuestTap();
     });
+    this.zoomInBtn?.addEventListener('click', () => {
+      callbacks.onZoomIn?.();
+    });
+    this.zoomOutBtn?.addEventListener('click', () => {
+      callbacks.onZoomOut?.();
+    });
   }
 
   public applyEraTheme(era: EraConfig): void {
     this.currentCurrencyIcon = era.currencyIcon;
     this.currentCurrencyUnit = era.currencyUnit;
+    this.defaultResourceIcon = era.resourceIcon;
+    this.lastCarryIcon = era.resourceIcon;
 
     this.currencyIcon.textContent = era.currencyIcon;
     this.currencyLabel.textContent = era.currencyName;
@@ -194,7 +208,10 @@ export class HudController {
         currentSection = row.section;
         const secTitle = document.createElement('div');
         secTitle.className = 'upgrade-section-title';
-        secTitle.textContent = currentSection === 'player' ? '🏃 プレイヤー強化（時代を超えて引継）' : '🏭 解放済みの施設・自動化強化';
+        secTitle.textContent =
+          currentSection === 'player'
+            ? '⬆️ キャラ＆スタッフ強化（時代を超えて引継）'
+            : '🏭 解放済みの施設・自動化強化';
         frag.appendChild(secTitle);
       }
 
@@ -241,6 +258,7 @@ export class HudController {
     currency: number;
     carryCount: number;
     maxCarry: number;
+    carryIconOverride?: string;
     unlockedCount: number;
     totalPlots: number;
     questMessage: string;
@@ -256,6 +274,7 @@ export class HudController {
       currency,
       carryCount,
       maxCarry,
+      carryIconOverride,
       unlockedCount,
       totalPlots,
       questMessage,
@@ -266,6 +285,12 @@ export class HudController {
       nextEraName,
       evolveDecisionTitle,
     } = params;
+
+    const nextCarryIcon = carryIconOverride ?? this.defaultResourceIcon;
+    if (nextCarryIcon !== this.lastCarryIcon) {
+      this.lastCarryIcon = nextCarryIcon;
+      this.carryIcon.textContent = nextCarryIcon;
+    }
 
     if (currency !== this.lastCurrency) {
       const increased = this.lastCurrency >= 0 && currency > this.lastCurrency;
@@ -303,10 +328,13 @@ export class HudController {
 
     if (affordableUpgrades !== this.lastAffordableCount) {
       this.lastAffordableCount = affordableUpgrades;
-      this.upgradeDot.hidden = affordableUpgrades <= 0;
+      const hasAffordable = affordableUpgrades > 0;
+      this.upgradeDot.hidden = !hasAffordable;
       this.upgradeDot.textContent = String(affordableUpgrades);
-      this.upgradeHint.textContent =
-        affordableUpgrades > 0 ? `強化可能 ${affordableUpgrades}件！` : '施設と自動化を強化';
+      this.upgradeButton.classList.toggle('has-affordable', hasAffordable);
+      this.upgradeHint.textContent = hasAffordable
+        ? `強化可能 ${affordableUpgrades}件！`
+        : 'キャラ＆施設を強化';
     }
 
     // 偉人バフチップ
@@ -354,7 +382,7 @@ export class HudController {
     }
   }
 
-  /** 解放時の1行豆知識トーストを3.6秒間表示（操作は一切ブロックしない） */
+  /** 解放時の1行豆知識トーストを5.5秒間表示（操作は一切ブロックしない） */
   public showTriviaToast(text: string): void {
     this.triviaToastText.textContent = text;
     this.triviaToast.hidden = false;
@@ -368,7 +396,7 @@ export class HudController {
     this.triviaHideTimer = window.setTimeout(() => {
       this.triviaToast.hidden = true;
       this.triviaHideTimer = null;
-    }, 3600);
+    }, 5500);
   }
 
   private triggerPillPop(el: HTMLElement, kind: 'currency' | 'carry'): void {

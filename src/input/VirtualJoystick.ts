@@ -33,7 +33,15 @@ export class VirtualJoystick {
 
   private readonly onFirstInteract?: () => void;
   private readonly onPinchZoom?: (scaleFactor: number) => void;
+  private readonly onTap?: (clientX: number, clientY: number) => void;
   private hasInteracted = false;
+
+  // 単指タップ検出用状態（ジョイスティック即応性を一切阻害しない）
+  private tapPointerId: number | null = null;
+  private tapStartX = 0;
+  private tapStartY = 0;
+  private tapStartTime = 0;
+  private tapMovedDist = 0;
 
   private readonly output: JoystickVector = {
     worldX: 0,
@@ -48,12 +56,14 @@ export class VirtualJoystick {
     knobEl: HTMLElement;
     onFirstInteract?: () => void;
     onPinchZoom?: (scaleFactor: number) => void;
+    onTap?: (clientX: number, clientY: number) => void;
   }) {
     this.touchLayer = options.touchLayer;
     this.containerEl = options.containerEl;
     this.knobEl = options.knobEl;
     this.onFirstInteract = options.onFirstInteract;
     this.onPinchZoom = options.onPinchZoom;
+    this.onTap = options.onTap;
 
     this.bindEvents();
   }
@@ -62,7 +72,7 @@ export class VirtualJoystick {
     this.touchLayer.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
-    window.addEventListener('pointercancel', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerCancel);
     this.touchLayer.addEventListener('wheel', this.handleWheel, { passive: false });
 
     window.addEventListener('keydown', this.handleKeyDown);
@@ -86,16 +96,22 @@ export class VirtualJoystick {
     this.activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
 
     if (this.activePointers.size === 1) {
-      // 親指1本：押した座標にジョイスティック基点を即座に出現させる
+      // 親指1本：押した座標にジョイスティック基点を即座に出現させる（タップ候補も並行記録）
       this.joystickPointerId = ev.pointerId;
       this.originX = ev.clientX;
       this.originY = ev.clientY;
       this.screenDx = 0;
       this.screenDy = 0;
+      this.tapPointerId = ev.pointerId;
+      this.tapStartX = ev.clientX;
+      this.tapStartY = ev.clientY;
+      this.tapStartTime = performance.now();
+      this.tapMovedDist = 0;
       this.showActiveJoystickAt(this.originX, this.originY, 0, 0);
-    } else if (this.activePointers.size === 2) {
-      // 2本指：ピンチズームモードへ移行
+    } else if (this.activePointers.size >= 2) {
+      // 2本指以上：ピンチズームモードへ移行し、タップ候補を無効化
       this.joystickPointerId = null;
+      this.tapPointerId = null;
       this.screenDx = 0;
       this.screenDy = 0;
       this.returnJoystickToIdle();
@@ -107,7 +123,15 @@ export class VirtualJoystick {
     if (!this.activePointers.has(ev.pointerId)) return;
     this.activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
 
+    if (ev.pointerId === this.tapPointerId) {
+      this.tapMovedDist = Math.max(
+        this.tapMovedDist,
+        Math.hypot(ev.clientX - this.tapStartX, ev.clientY - this.tapStartY)
+      );
+    }
+
     if (this.activePointers.size >= 2) {
+      this.tapPointerId = null;
       const dist = this.computeTwoFingerDistance();
       if (this.lastPinchDist > 8 && dist > 8) {
         const ratio = dist / this.lastPinchDist;
@@ -138,9 +162,23 @@ export class VirtualJoystick {
     this.showActiveJoystickAt(this.originX, this.originY, this.screenDx, this.screenDy);
   };
 
-  private readonly handlePointerUp = (ev: PointerEvent): void => {
+  private finishPointer(ev: PointerEvent, allowTap: boolean): void {
     if (!this.activePointers.has(ev.pointerId)) return;
     this.activePointers.delete(ev.pointerId);
+
+    let shouldFireTap = false;
+    if (ev.pointerId === this.tapPointerId) {
+      if (allowTap) {
+        const finalDist = Math.max(
+          this.tapMovedDist,
+          Math.hypot(ev.clientX - this.tapStartX, ev.clientY - this.tapStartY)
+        );
+        const elapsed = performance.now() - this.tapStartTime;
+        shouldFireTap = finalDist <= 14 && elapsed <= 380;
+      }
+      this.tapPointerId = null;
+      this.tapMovedDist = 0;
+    }
 
     if (ev.pointerId === this.joystickPointerId || this.activePointers.size === 0) {
       this.joystickPointerId = null;
@@ -152,6 +190,18 @@ export class VirtualJoystick {
     if (this.activePointers.size < 2) {
       this.lastPinchDist = 0;
     }
+
+    if (shouldFireTap) {
+      this.onTap?.(ev.clientX, ev.clientY);
+    }
+  }
+
+  private readonly handlePointerUp = (ev: PointerEvent): void => {
+    this.finishPointer(ev, true);
+  };
+
+  private readonly handlePointerCancel = (ev: PointerEvent): void => {
+    this.finishPointer(ev, false);
   };
 
   private readonly handleWheel = (ev: WheelEvent): void => {
@@ -188,6 +238,8 @@ export class VirtualJoystick {
     this.activePointers.clear();
     this.pressedKeys.clear();
     this.joystickPointerId = null;
+    this.tapPointerId = null;
+    this.tapMovedDist = 0;
     this.screenDx = 0;
     this.screenDy = 0;
     this.lastPinchDist = 0;
@@ -268,7 +320,7 @@ export class VirtualJoystick {
     this.touchLayer.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
-    window.removeEventListener('pointercancel', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerCancel);
     this.touchLayer.removeEventListener('wheel', this.handleWheel);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);

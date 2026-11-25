@@ -1,4 +1,5 @@
-import type { SaveData } from '../types/game';
+import { ALL_ITEM_IDS } from '../data/items';
+import type { ItemId, SaveData } from '../types/game';
 
 /**
  * 拡張セーブデータ（最高到達時代・サウンド／ハプティクス設定を含む）
@@ -7,7 +8,14 @@ export interface ExtendedSaveData extends SaveData {
   highestEraIndex: number;
   soundEnabled: boolean;
   hapticsEnabled: boolean;
+  playerGatherPowerLevel: number;
+  staffAbilityLevel: number;
+  plotRemainingMaterials?: Record<string, Record<string, number>>;
+  stationStates?: Record<string, { input: number; output: number; secondaryInput?: number }>;
+  playerCarriedItems?: ItemId[];
 }
+
+const VALID_ITEM_ID_SET = new Set<string>(ALL_ITEM_IDS);
 
 const SAVE_STORAGE_KEY = 'japan_history_automation_save_v1';
 const OFFLINE_MIN_SECONDS = 30;
@@ -37,6 +45,57 @@ function sanitizeNumberRecord(value: unknown): Record<string, number> | null {
   for (const [key, val] of Object.entries(value)) {
     if (typeof val !== 'number' || !Number.isFinite(val)) return null;
     result[key] = val;
+  }
+  return result;
+}
+
+function sanitizeNestedNumberRecord(value: unknown): Record<string, Record<string, number>> | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const result: Record<string, Record<string, number>> = {};
+  for (const [plotId, rawMats] of Object.entries(value)) {
+    if (!isPlainRecord(rawMats)) continue;
+    const inner: Record<string, number> = {};
+    for (const [itemKey, amount] of Object.entries(rawMats)) {
+      if (isFiniteNonNegativeNumber(amount)) {
+        inner[itemKey] = amount;
+      }
+    }
+    result[plotId] = inner;
+  }
+  return result;
+}
+
+function sanitizeStationStates(
+  value: unknown
+): Record<string, { input: number; output: number; secondaryInput?: number }> | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const result: Record<string, { input: number; output: number; secondaryInput?: number }> = {};
+  for (const [stationId, state] of Object.entries(value)) {
+    if (
+      isPlainRecord(state) &&
+      isFiniteNonNegativeNumber(state.input) &&
+      isFiniteNonNegativeNumber(state.output)
+    ) {
+      const entry: { input: number; output: number; secondaryInput?: number } = {
+        input: Math.floor(state.input),
+        output: Math.floor(state.output),
+      };
+      if (isFiniteNonNegativeNumber(state.secondaryInput)) {
+        entry.secondaryInput = Math.floor(state.secondaryInput);
+      }
+      result[stationId] = entry;
+    }
+  }
+  return result;
+}
+
+function sanitizeItemIdArray(value: unknown): ItemId[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const result: ItemId[] = [];
+  for (const rawItem of value) {
+    if (typeof rawItem === 'string' && VALID_ITEM_ID_SET.has(rawItem)) {
+      result.push(rawItem as ItemId);
+    }
   }
   return result;
 }
@@ -97,6 +156,23 @@ export class SaveSystem {
       const soundEnabled = typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true;
       const hapticsEnabled = typeof parsed.hapticsEnabled === 'boolean' ? parsed.hapticsEnabled : true;
 
+      // 旧セーブデータとの後方互換のため、未定義や不正値は Lv1 にフォールバック
+      const rawGatherPower = parsed.playerGatherPowerLevel;
+      const playerGatherPowerLevel =
+        typeof rawGatherPower === 'number' && Number.isFinite(rawGatherPower) && rawGatherPower >= 1
+          ? Math.floor(rawGatherPower)
+          : 1;
+
+      const rawStaffAbility = parsed.staffAbilityLevel;
+      const staffAbilityLevel =
+        typeof rawStaffAbility === 'number' && Number.isFinite(rawStaffAbility) && rawStaffAbility >= 1
+          ? Math.floor(rawStaffAbility)
+          : 1;
+
+      const plotRemainingMaterials = sanitizeNestedNumberRecord(parsed.plotRemainingMaterials);
+      const stationStates = sanitizeStationStates(parsed.stationStates);
+      const playerCarriedItems = sanitizeItemIdArray(parsed.playerCarriedItems);
+
       return {
         currentEraIndex: eraIdx,
         currency,
@@ -105,6 +181,8 @@ export class SaveSystem {
         plotLevels,
         playerCarryCapacityLevel: Math.floor(playerCarryCapacityLevel),
         playerMoveSpeedLevel: Math.floor(playerMoveSpeedLevel),
+        playerGatherPowerLevel,
+        staffAbilityLevel,
         wallTriggeredInCurrentEra,
         unlockedTriviaIds,
         aiAutoUpgradeEnabled,
@@ -112,6 +190,9 @@ export class SaveSystem {
         highestEraIndex,
         soundEnabled,
         hapticsEnabled,
+        ...(plotRemainingMaterials !== undefined ? { plotRemainingMaterials } : {}),
+        ...(stationStates !== undefined ? { stationStates } : {}),
+        ...(playerCarriedItems !== undefined ? { playerCarriedItems } : {}),
       };
     } catch {
       return null;

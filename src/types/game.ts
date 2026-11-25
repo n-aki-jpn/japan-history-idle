@@ -11,7 +11,56 @@ export type PlotFacilityType =
   | 'landmark';
 
 /** 自動で働くNPCの種別（時代ごとに「他人を雇う」から「完全自律」へ進化） */
-export type WorkerRole = 'villager' | 'hikyaku' | 'engineer' | 'drone';
+export type WorkerRole =
+  | 'villager'
+  | 'hunter'
+  | 'lumberjack'
+  | 'vendor'
+  | 'edo_fisher'
+  | 'edo_miner'
+  | 'edo_mason'
+  | 'hikyaku'
+  | 'meiji_harvester'
+  | 'meiji_miner'
+  | 'engineer'
+  | 'reiwa_harvester'
+  | 'reiwa_fabricator'
+  | 'drone';
+
+/** プレイヤー・NPCが運搬／加工するアイテム種別（全4時代対応） */
+export type ItemId =
+  | 'raw_meat'
+  | 'cooked_meat'
+  | 'log'
+  | 'lumber'
+  | 'fish'
+  | 'iron_ore'
+  | 'charcoal'
+  | 'katana'
+  | 'raw_stone'
+  | 'roof_tile'
+  | 'cocoon'
+  | 'coal'
+  | 'raw_silk'
+  | 'brick_steel'
+  | 'rare_metal'
+  | 'energy_cell'
+  | 'ai_chip'
+  | 'smart_ev'
+  | 'precision_unit'
+  | 'crop';
+
+/** 建設パッドの資材コスト1項目 */
+export interface MaterialCostItem {
+  itemId: ItemId;
+  amount: number;
+}
+
+/** 通貨＋資材のハイブリッド建設コスト */
+export interface BuildPadCost {
+  currency: number;
+  materials?: MaterialCostItem[];
+}
 
 /** 自動生産施設の見た目種別 */
 export type MachineVisualKind =
@@ -72,6 +121,9 @@ export interface PlotConfig {
   transportKind?: TransportKind;
   manager?: ManagerConfig;
   enablesAiAutoMode?: boolean;   // AIコア：全自動経営モードを解放
+  // --- 縄文サバイバル＆ハイブリッド建設拡張 ---
+  cost?: BuildPadCost;           // 通貨＋資材コスト（未指定時は unlockCost のみ）
+  jomonSubKind?: 'boar_ground' | 'cedar_forest'; // 縄文追加リソース区画の種別
 }
 
 // 歴史の壁＆転換ドラマ定義（Phase 3で使用、スキーマ先行定義）
@@ -87,14 +139,47 @@ export interface WallEventConfig {
 
 // 初期3×3浮島を構成するベースタイル種別（時代ごとに100%別の3Dアセットで描画される）
 export type StarterTileKind =
-  | 'plaza'          // (0, 0) 中央広場・道
-  | 'starter_paddy'  // (-1, 0), (-1, -1) 初期の収穫場（水田／商店／工房／ラボ）
-  | 'granary'        // (1, 0) 納品ハブ（高床倉庫／白壁の蔵／銀行／スマートハブ）
-  | 'currency_pad'   // (1, 1) 通貨タワー置き場
-  | 'sakura'         // (0, -1) シンボル（桜／松／時計塔／ホログラム樹）
-  | 'waterfall'      // (0, 1) 水景（滝／堀／運河／LED滝）
-  | 'campfire'       // (-1, 1) 炉／火の見櫓／ガス灯／ソーラー塔
-  | 'grove';         // (1, -1) 木の実／竹林／植え込み／ポッド
+  | 'plaza'               // (0, 0) 中央広場・道
+  | 'starter_paddy'       // (-1, 0), (-1, -1) 初期の収穫場（水田／商店／工房／ラボ）
+  | 'granary'             // (1, 0) 納品ハブ（高床倉庫／白壁の蔵／銀行／スマートハブ）
+  | 'currency_pad'        // (1, 1) 通貨タワー置き場
+  | 'sakura'              // (0, -1) シンボル（桜／松／時計塔／ホログラム樹）
+  | 'waterfall'           // (0, 1) 水景（滝／堀／運河／LED滝）
+  | 'campfire'            // (-1, 1) 炉／火の見櫓／ガス灯／ソーラー塔
+  | 'grove'               // (1, -1) 木の実／竹林／植え込み／ポッド
+  | 'hunting_ground'      // 縄文: 狩場（イノシシ生息地）
+  | 'campfire_processor'  // 縄文: 焚き火（生肉→焼き肉加工）
+  | 'trading_post'        // 縄文: 交換所（顧客行列・焼き肉販売）
+  | 'logging_grove'       // 縄文: 伐採林（原木切り出し）
+  | 'sawmill_processor'   // 縄文: 作業台（丸太→木材加工）
+  | 'dirt_road'           // 縄文: 土の道（ゾーン間の連絡路）
+  | 'upgrade_tent'        // 強化テント（プレイヤー＆スタッフ能力強化）
+  // --- 江戸時代タイル ---
+  | 'edo_pier'            // 江戸: 桟橋・漁場
+  | 'edo_mine'            // 江戸: 鉄山・鉱脈
+  | 'edo_quarry'          // 江戸: 石切場
+  | 'edo_forge'           // 江戸: 鍛冶場（鉄鉱石＋木炭→日本刀）
+  | 'edo_kiln'            // 江戸: 瓦窯・炭焼き窯
+  | 'edo_sushi'           // 江戸: 寿司屋台・魚市場
+  | 'edo_road'            // 江戸: 石畳の街道
+  // --- 明治時代タイル ---
+  | 'meiji_mulberry'      // 明治: 桑畑・養蚕場
+  | 'meiji_coal'          // 明治: 炭鉱
+  | 'meiji_iron'          // 明治: 鉄鉱床
+  | 'meiji_mill'          // 明治: 富岡製糸場（繭→高品質生糸）
+  | 'meiji_furnace'       // 明治: 高炉・レンガ工場（鉄鉱石＋石炭→赤レンガ・鋼鉄）
+  | 'meiji_bank'          // 明治: 近代銀行・取引所
+  | 'meiji_station'       // 明治: 蒸気機関車駅
+  | 'meiji_road'          // 明治: レンガ舗装通り
+  // --- 令和時代タイル ---
+  | 'reiwa_metal'         // 令和: レアメタル採掘リグ
+  | 'reiwa_energy'        // 令和: クリーンエネルギー発電所
+  | 'reiwa_semicon'       // 令和: 半導体クリーンルーム（レアメタル＋エネルギー→AIチップ）
+  | 'reiwa_robot'         // 令和: ロボット組立ライン（家電・EV）
+  | 'reiwa_fab'           // 令和: 精密ファブ（精密ユニット）
+  | 'reiwa_vending'       // 令和: スマート自販機ストリート
+  | 'reiwa_station'       // 令和: リニア・スマート物流ステーション
+  | 'reiwa_road';         // 令和: LEDスマート道路
 
 export interface StarterTileDef {
   gridX: number;
@@ -117,6 +202,8 @@ export interface EraConfig {
   themeColor: string;
   cameraBaseZoom: number;        // 時代が進むほど引きになる（例: 1.0 -> 0.85 -> 0.72 -> 0.62）
   gridRadius: number;            // 領地の最大広がりサイズ
+  worldScale: number;            // 時代ごとのワールド広がり倍率
+  mapHalfExtentTiles: number;    // 初期島の中心からの半幅タイル数（例: 9×9なら4）
   assetSetId: string;            // 時代切替時に100%スワップする建物・地面・衣装セットID
   plots: PlotConfig[];           // 拡張可能な領地タイル＆施設リスト
   wallEvent: WallEventConfig;    // 進捗70%で発生する歴史の壁＆転換ドラマ定義
@@ -157,8 +244,14 @@ export interface SaveData {
   plotLevels: Record<string, number>;
   playerCarryCapacityLevel: number;
   playerMoveSpeedLevel: number;
+  playerGatherPowerLevel?: number;
+  staffAbilityLevel?: number;
   wallTriggeredInCurrentEra: boolean;
   unlockedTriviaIds: string[];
   aiAutoUpgradeEnabled: boolean;
   lastSavedTimestamp: number;
+  // --- 縄文サバイバル＆ハイブリッド建設拡張 ---
+  plotRemainingMaterials?: Record<string, Record<string, number>>;
+  stationStates?: Record<string, { input: number; output: number; secondaryInput?: number }>;
+  playerCarriedItems?: ItemId[];
 }
