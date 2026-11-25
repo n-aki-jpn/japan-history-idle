@@ -1,5 +1,6 @@
 /* ==========================================================================
    Phase 4: 歴史学習UI・VIPクイズ・オフライン放置収益・設定＆デバッグメニュー
+   Phase 5: 白フチ＋パステルグラデーション＋高コントラスト カジュアルスマホゲーム調刷新
    390×844 スマホ縦画面（セーフエリア対応・横スクロールゼロ）基準
    ========================================================================== */
 
@@ -10,7 +11,7 @@
 }
 
 .era-header-row .era-name {
-  font-size: 0.65rem;
+  font-size: 0.66rem;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -21,14 +22,14 @@
   position: relative;
   flex-shrink: 0;
   margin-left: auto;
-  width: 22px;
-  height: 22px;
-  min-width: 22px;
-  min-height: 22px;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
-  border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.32);
-  background: rgba(255, 255, 255, 0.14);
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: linear-gradient(180deg, #74d4ff 0%, #3494f2 100%);
   color: #ffffff;
   font-size: 0.72rem;
   line-height: 1;
@@ -37,9 +38,10 @@
   justify-content: center;
   cursor: pointer;
   touch-action: manipulation;
+  box-shadow: 0 2px 5px rgba(18, 52, 86, 0.28);
 }
 
-/* 見た目はコンパクトな 22×22px のまま、指で押しやすいタッチ領域を確保 */
+/* 見た目はコンパクトな 24×24px のまま、指で押しやすいタッチ領域を確保 */
 .phase4-settings-btn::after {
   content: '';
   position: absolute;
@@ -47,7 +49,7 @@
 }
 
 .phase4-settings-btn:active {
-  background: rgba(255, 255, 255, 0.28);
+  background: linear-gradient(180deg, #56c2ff 0%, #2278d8 100%);
 }
 
 /* 2. #hud-subtop 直下のライブ状態バー（3倍フィーバー＆VIP到来ボタン） */
@@ -70,17 +72,18 @@
 
 .phase4-fever-banner {
   max-width: 100%;
-  padding: 6px 14px;
+  padding: 6px 15px;
   border-radius: 999px;
-  border: 2px solid #ffe07a;
-  background: linear-gradient(90deg, rgba(214, 62, 16, 0.95) 0%, rgba(235, 134, 22, 0.95) 100%);
-  color: #fffbe6;
-  font-size: 15px;
+  border: 3px solid #ffffff;
+  background: linear-gradient(90deg, #ff5b2b 0%, #ffa81a 100%);
+  color: #ffffff;
+  text-shadow: 0 1.5px 2px rgba(72, 18, 0, 0.85);
+  font-size: 15.5px;
   font-weight: 900;
   line-height: 1.3;
   letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 0 14px rgba(255, 168, 36, 0.72), 0 3px 10px rgba(0, 0, 0, 0.34);
+  box-shadow: 0 0 0 2px #ffd84d, 0 0 16px rgba(255, 168, 36, 0.78), 0 4px 12px rgba(0, 0, 0, 0.3);
   white-space: nowrap;
 }
 
@@ -92,12 +95,13 @@
 .phase4-vip-btn {
   pointer-events: auto;
   max-width: 100%;
-  min-block-size: 42px;
-  padding: 8px 16px;
+  min-block-size: 44px;
+  padding: 8px 18px;
   border-radius: 999px;
-  border: 2px solid #fff6cf;
-  background: linear-gradient(180deg, #ffe270 0%, #f59e0b 100%);
-  color: #361c00;
+  border: 3px solid #ffffff;
+  background: linear-gradient(180deg, #ffe77a 0%, #f59e0b 100%);
+  color: #3b1d00;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
   font-family: inherit;
   font-size: 15.5px;
   font-weight: 900;
@@ -115,11 +119,12 @@
 @keyframes phase4-vip-glow {
   0%,
   100% {
-    box-shadow: 0 0 12px rgba(255, 214, 88, 0.65), 0 3px 10px rgba(0, 0, 0, 0.34);
+    box-shadow: 0 3.5px 0 #b85e00, 0 0 14px rgba(255, 214, 88, 0.72), 0 5px 12px rgba(0, 0, 0, 0.3);
   }
 
   50% {
-    box-shadow: 0 0 24px rgba(255, 238, 148, 0.98), 0 0 36px rgba(255, 174, 42, 0.75), 0 3px 12px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 3.5px 0 #b85e00, 0 0 26px rgba(255, 240, 152, 1), 0 0 38px rgba(255, 174, 42, 0.8),
+      0 5px 14px rgba(0, 0, 0, 0.36);
   }
 }
 
@@ -136,7 +141,7 @@
   padding-bottom: max(14px, env(safe-area-inset-bottom, 0px));
   padding-left: max(12px, env(safe-area-inset-left, 0px));
   padding-right: max(12px, env(safe-area-inset-right, 0px));
-  background: rgba(8, 15, 26, 0.72);
+  background: rgba(10, 22, 40, 0.62);
   backdrop-filter: blur(5px);
   -webkit-backdrop-filter: blur(5px);
 }
@@ -151,12 +156,18 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: 20px;
-  background: linear-gradient(180deg, #213044 0%, #15202e 100%);
-  border: 2px solid rgba(255, 209, 92, 0.55);
-  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55), 0 0 20px rgba(255, 209, 92, 0.16);
-  color: #ffffff;
+  border-radius: 24px;
+  background: linear-gradient(180deg, #fffdf8 0%, #faeed7 100%);
+  border: 3.5px solid #ffffff;
+  box-shadow: 0 0 0 2px #e6a944, 0 18px 42px rgba(10, 26, 48, 0.5);
+  color: #2f1b0c;
   animation: phase4-card-in 0.2s cubic-bezier(0.22, 1.25, 0.36, 1);
+}
+
+#game-root[data-era='reiwa'] .phase4-modal-card {
+  background: linear-gradient(180deg, #ffffff 0%, #e8f6ff 100%);
+  box-shadow: 0 0 0 2px #58ccf7, 0 18px 42px rgba(10, 32, 60, 0.48);
+  color: #152842;
 }
 
 @keyframes phase4-card-in {
@@ -176,35 +187,47 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 14px 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 12px 14px 11px;
+  background: linear-gradient(180deg, #fff6de 0%, #fde5b4 100%);
+  border-bottom: 2px solid #ecd09c;
   flex-shrink: 0;
+}
+
+#game-root[data-era='reiwa'] .phase4-modal-header {
+  background: linear-gradient(180deg, #f0faff 0%, #d4effe 100%);
+  border-bottom-color: #a6dcf7;
 }
 
 .phase4-modal-title {
   margin: 0;
-  font-size: 0.96rem;
+  font-size: 1.05rem;
   font-weight: 900;
   line-height: 1.25;
-  color: var(--accent-gold);
+  color: #4d2608;
   overflow-wrap: anywhere;
+}
+
+#game-root[data-era='reiwa'] .phase4-modal-title {
+  color: #123154;
 }
 
 .phase4-close-btn {
   flex-shrink: 0;
-  min-width: 34px;
-  min-height: 34px;
+  min-width: 36px;
+  min-height: 36px;
   border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.38);
-  background: rgba(255, 255, 255, 0.1);
+  border: 2.5px solid #ffffff;
+  background: linear-gradient(180deg, #ff8a7a 0%, #df4b3e 100%);
   color: #ffffff;
-  font-size: 0.94rem;
+  font-size: 0.96rem;
   font-weight: 900;
   cursor: pointer;
   touch-action: manipulation;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  text-shadow: 0 1px 2px rgba(90, 12, 0, 0.65);
 }
 
 .phase4-modal-body {
@@ -223,13 +246,13 @@
 /* 4. 歴史の"なぜ？"図鑑（#encyclopedia-modal） */
 .enc-quest-banner {
   padding: 10px 12px;
-  border-radius: 12px;
-  background: rgba(88, 214, 141, 0.16);
-  border: 1.5px solid rgba(88, 214, 141, 0.6);
-  font-size: 15px;
+  border-radius: 14px;
+  background: #e6faee;
+  border: 2px solid #3ec479;
+  font-size: 15.5px;
   font-weight: 800;
   line-height: 1.5;
-  color: #e2ffee;
+  color: #104a29;
   overflow-wrap: anywhere;
 }
 
@@ -237,29 +260,30 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 6px;
-  padding: 8px 14px 0;
+  padding: 10px 14px 0;
   flex-shrink: 0;
 }
 
 .enc-tab-btn {
-  min-block-size: 38px;
+  min-block-size: 40px;
   padding: 6px 8px;
-  border-radius: 11px;
-  border: 1.5px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.08);
-  color: #cfe0ee;
+  border-radius: 13px;
+  border: 2px solid #e6cfa6;
+  background: #fffaf0;
+  color: #6e4520;
   font-family: inherit;
-  font-size: 0.72rem;
+  font-size: 14px;
   font-weight: 900;
-  line-height: 1.2;
+  line-height: 1.25;
   cursor: pointer;
   touch-action: manipulation;
 }
 
 .enc-tab-btn.is-active {
-  border-color: var(--accent-gold);
-  background: linear-gradient(180deg, rgba(255, 209, 92, 0.26) 0%, rgba(255, 159, 28, 0.22) 100%);
-  color: #fff3c4;
+  border-color: #ffffff;
+  background: linear-gradient(180deg, #ffe270 0%, #f5a020 100%);
+  color: #3d1e00;
+  box-shadow: 0 2.5px 0 #c06800, 0 3px 8px rgba(0, 0, 0, 0.15);
 }
 
 .enc-panel {
@@ -274,18 +298,19 @@
 
 /* Tab A: 因果タイムライン4ステップカード */
 .timeline-era-card {
-  border-radius: 14px;
-  padding: 10px 11px;
-  background: rgba(255, 255, 255, 0.07);
-  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  border-radius: 16px;
+  padding: 11px 12px;
+  background: #ffffff;
+  border: 2px solid #ead4ae;
+  box-shadow: 0 3px 8px rgba(92, 54, 18, 0.08);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .timeline-era-card.is-locked {
-  opacity: 0.64;
-  background: rgba(0, 0, 0, 0.22);
+  opacity: 0.72;
+  background: #f5efe4;
   border-style: dashed;
 }
 
@@ -297,130 +322,137 @@
 }
 
 .timeline-era-name {
-  font-size: 0.84rem;
+  font-size: 15.5px;
   font-weight: 900;
-  color: var(--accent-gold);
+  color: #5c2d08;
 }
 
 .timeline-status-pill {
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
-  font-size: 0.62rem;
+  font-size: 12.5px;
   font-weight: 900;
-  background: rgba(88, 214, 141, 0.22);
-  color: #b8f5d0;
-  border: 1px solid rgba(88, 214, 141, 0.5);
+  background: #dcfce7;
+  color: #14532d;
+  border: 1.5px solid #4ade80;
 }
 
 .timeline-era-card.is-locked .timeline-status-pill {
-  background: rgba(255, 255, 255, 0.1);
-  color: #b4c3d1;
-  border-color: rgba(255, 255, 255, 0.2);
+  background: #e9e2d6;
+  color: #6b5c4d;
+  border-color: #cfc3b2;
 }
 
 .timeline-steps {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .timeline-step-box {
-  padding: 8px 10px;
-  border-radius: 9px;
-  background: rgba(12, 20, 32, 0.56);
-  border-left: 3.5px solid #58d68d;
-  font-size: 14px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: #fcf8f0;
+  border-left: 4px solid #22c55e;
+  font-size: 15px;
   font-weight: 700;
   line-height: 1.5;
-  color: #eef5fc;
+  color: #2b1a0c;
   overflow-wrap: anywhere;
 }
 
 .timeline-step-box--bottleneck {
-  border-left-color: #ff6b6b;
+  border-left-color: #ef4444;
+  background: #fff5f5;
 }
 
 .timeline-step-box--decision {
-  border-left-color: #ffd15c;
+  border-left-color: #f59e0b;
+  background: #fffbeb;
 }
 
 .timeline-step-box--outcome {
-  border-left-color: #56ccf2;
-  background: rgba(30, 62, 86, 0.42);
+  border-left-color: #0ea5e9;
+  background: #f0f9ff;
 }
 
 .timeline-step-label {
   display: block;
-  font-size: 0.64rem;
+  font-size: 13px;
   font-weight: 900;
-  color: #ffd982;
-  margin-bottom: 1px;
+  color: #15803d;
+  margin-bottom: 2px;
 }
 
 .timeline-step-box--bottleneck .timeline-step-label {
-  color: #ff9c9c;
+  color: #b91c1c;
+}
+
+.timeline-step-box--decision .timeline-step-label {
+  color: #b45309;
 }
 
 .timeline-step-box--outcome .timeline-step-label {
-  color: #8be2ff;
+  color: #0369a1;
 }
 
 .timeline-arrow {
   align-self: center;
-  font-size: 0.66rem;
+  font-size: 13px;
   font-weight: 900;
-  color: rgba(255, 255, 255, 0.45);
+  color: #b0885a;
   line-height: 1;
 }
 
 .timeline-locked-msg {
   margin: 0;
-  font-size: 0.73rem;
+  font-size: 14.5px;
   font-weight: 700;
-  color: #9fb2c4;
+  color: #6e5a47;
 }
 
 /* Tab B: 施設＆偉人カード */
 .cards-era-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .cards-era-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 0.78rem;
+  font-size: 15px;
   font-weight: 900;
-  color: var(--accent-gold);
-  padding-bottom: 3px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  color: #5c2d08;
+  padding-bottom: 4px;
+  border-bottom: 2px solid #ecd4ac;
 }
 
 .cards-era-count {
-  font-size: 0.68rem;
-  color: var(--text-sub);
+  font-size: 13.5px;
+  color: #7c5634;
 }
 
 .trivia-card {
-  padding: 8px 10px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  padding: 10px 11px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 2px solid #ead4ae;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  box-shadow: 0 2px 6px rgba(92, 54, 18, 0.08);
 }
 
 .trivia-card.is-manager {
-  border-color: rgba(255, 209, 92, 0.55);
-  background: rgba(66, 52, 22, 0.42);
+  border-color: #eab338;
+  background: #fff9e3;
 }
 
 .trivia-card.is-locked {
-  opacity: 0.55;
-  background: rgba(0, 0, 0, 0.22);
+  opacity: 0.65;
+  background: #f5efe4;
   border-style: dashed;
 }
 
@@ -432,81 +464,82 @@
 }
 
 .trivia-card-title {
-  font-size: 0.78rem;
+  font-size: 15px;
   font-weight: 900;
-  color: #ffffff;
+  color: #3b2210;
   overflow-wrap: anywhere;
 }
 
 .trivia-card-kind {
   flex-shrink: 0;
-  padding: 1px 6px;
+  padding: 2px 8px;
   border-radius: 999px;
-  font-size: 0.6rem;
+  font-size: 12.5px;
   font-weight: 900;
-  background: rgba(255, 255, 255, 0.14);
-  color: #d6e6f2;
+  background: #f0e6d6;
+  color: #5e3d1e;
 }
 
 .trivia-card.is-manager .trivia-card-kind {
-  background: rgba(255, 209, 92, 0.25);
-  color: #ffe8a3;
+  background: #fde68a;
+  color: #78350f;
 }
 
 .trivia-card-manager-meta {
-  font-size: 0.68rem;
+  font-size: 13.5px;
   font-weight: 800;
-  color: #ffd982;
+  color: #a15208;
 }
 
 .trivia-card-text {
   margin: 0;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 700;
   line-height: 1.5;
-  color: #e4effa;
+  color: #3a2614;
   overflow-wrap: anywhere;
 }
 
 /* 5. VIP歴史2択クイズ（#vip-quiz-modal） */
 .quiz-era-chip {
   align-self: flex-start;
-  padding: 3px 9px;
+  padding: 4px 11px;
   border-radius: 999px;
-  background: rgba(255, 209, 92, 0.2);
-  border: 1px solid rgba(255, 209, 92, 0.55);
-  color: #ffe8a3;
-  font-size: 0.68rem;
+  background: #fff0bd;
+  border: 2px solid #e6a628;
+  color: #5c3100;
+  font-size: 13.5px;
   font-weight: 900;
 }
 
 .quiz-question-box {
   margin: 0;
-  padding: 12px 14px;
-  border-radius: 13px;
-  background: rgba(0, 0, 0, 0.34);
-  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  padding: 13px 14px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 2.5px solid #e6cfa6;
   font-size: 16px;
   font-weight: 800;
   line-height: 1.55;
-  color: #ffffff;
+  color: #241508;
+  box-shadow: 0 3px 8px rgba(92, 54, 18, 0.08);
   overflow-wrap: anywhere;
 }
 
 .quiz-choices {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
 }
 
 .quiz-choice-btn {
   width: 100%;
-  min-block-size: 48px;
-  padding: 11px 13px;
-  border-radius: 13px;
-  border: 1.5px solid rgba(255, 255, 255, 0.38);
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  min-block-size: 50px;
+  padding: 12px 14px;
+  border-radius: 15px;
+  border: 2.5px solid #8cbbe8;
+  background: linear-gradient(180deg, #ffffff 0%, #eef6ff 100%);
+  color: #162e4a;
   font-family: inherit;
   font-size: 15.5px;
   font-weight: 800;
@@ -514,6 +547,7 @@
   text-align: left;
   cursor: pointer;
   touch-action: manipulation;
+  box-shadow: 0 3px 0 #b0cee8;
   overflow-wrap: anywhere;
 }
 
@@ -522,22 +556,24 @@
 }
 
 .quiz-choice-btn.is-correct {
-  border-color: #58d68d;
-  background: rgba(88, 214, 141, 0.28);
-  color: #e6ffef;
+  border-color: #22c55e;
+  background: linear-gradient(180deg, #ecfdf3 0%, #dcfce7 100%);
+  color: #104a26;
+  box-shadow: 0 3px 0 #86efac;
 }
 
 .quiz-choice-btn.is-wrong {
-  border-color: #ff7676;
-  background: rgba(255, 82, 82, 0.24);
-  color: #ffdcdc;
+  border-color: #ef4444;
+  background: linear-gradient(180deg, #fef2f2 0%, #fee2e2 100%);
+  color: #7f1d1d;
+  box-shadow: 0 3px 0 #fca5a5;
 }
 
 .quiz-result-box {
-  padding: 10px 12px;
-  border-radius: 13px;
-  border: 1.5px solid var(--accent-gold);
-  background: rgba(18, 30, 44, 0.88);
+  padding: 12px 14px;
+  border-radius: 15px;
+  border: 2.5px solid #e6a228;
+  background: #fff9e8;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -548,21 +584,21 @@
 }
 
 .quiz-result-box.is-win {
-  border-color: #ffd15c;
-  background: rgba(66, 48, 12, 0.72);
+  border-color: #f59e0b;
+  background: linear-gradient(180deg, #fffbe6 0%, #fff0c2 100%);
 }
 
 .quiz-result-title {
   font-size: 16px;
   font-weight: 900;
   line-height: 1.35;
-  color: #ffe38a;
+  color: #8c3c00;
 }
 
 .quiz-result-tip {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 900;
-  color: #9be8ff;
+  color: #0c6291;
 }
 
 .quiz-result-explanation {
@@ -570,61 +606,63 @@
   font-size: 15px;
   font-weight: 700;
   line-height: 1.55;
-  color: #eef5fc;
+  color: #2b1a0c;
   overflow-wrap: anywhere;
 }
 
 /* 6. オフライン放置収益ポップアップ（#offline-modal） */
 .offline-summary {
-  padding: 12px;
-  border-radius: 14px;
-  background: rgba(0, 0, 0, 0.26);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  padding: 14px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 2.5px solid #ecd09c;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
   text-align: center;
+  box-shadow: 0 3px 8px rgba(92, 54, 18, 0.08);
 }
 
 .offline-elapsed {
-  font-size: 0.78rem;
+  font-size: 15px;
   font-weight: 800;
-  color: var(--text-sub);
+  color: #664324;
 }
 
 .offline-reward-value {
-  font-size: 1.35rem;
+  font-size: 1.5rem;
   font-weight: 900;
-  color: var(--accent-gold);
+  color: #c25e00;
   font-variant-numeric: tabular-nums;
-  text-shadow: 0 2px 8px rgba(255, 209, 92, 0.35);
+  text-shadow: 0 1px 0 rgba(255, 224, 128, 0.7);
 }
 
 .offline-note {
   margin: 0;
-  font-size: 0.72rem;
+  font-size: 15px;
   font-weight: 700;
-  line-height: 1.4;
-  color: #cfe0ee;
+  line-height: 1.45;
+  color: #4a321c;
 }
 
 /* 共通プライマリCTAボタン（安定ヒットボックスのため scale アニメ不使用） */
 .phase4-primary-btn {
   width: 100%;
-  min-block-size: 46px;
-  padding: 10px 14px;
-  border-radius: 14px;
-  border: 2px solid #fff3c4;
-  background: linear-gradient(180deg, #ffd45e 0%, #ff981a 100%);
-  color: #361d00;
+  min-block-size: 48px;
+  padding: 11px 16px;
+  border-radius: 16px;
+  border: 3px solid #ffffff;
+  background: linear-gradient(180deg, #ffd866 0%, #f59418 100%);
+  color: #ffffff;
+  text-shadow: 0 1.5px 2px rgba(90, 34, 0, 0.88);
   font-family: inherit;
-  font-size: 0.9rem;
+  font-size: 16px;
   font-weight: 900;
   line-height: 1.25;
   cursor: pointer;
   touch-action: manipulation;
-  box-shadow: 0 4px 14px rgba(255, 168, 36, 0.38), 0 3px 0 #b86200;
+  box-shadow: 0 4px 0 #b85e00, 0 6px 14px rgba(184, 94, 0, 0.28);
 }
 
 .phase4-primary-btn[hidden] {
@@ -635,31 +673,31 @@
 .settings-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .settings-section-title {
   margin: 0;
-  font-size: 0.72rem;
+  font-size: 14.5px;
   font-weight: 900;
-  color: var(--accent-green);
+  color: #1b7a44;
 }
 
 .settings-toggle-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 6px;
+  gap: 7px;
 }
 
 .settings-toggle-btn {
-  min-block-size: 42px;
+  min-block-size: 44px;
   padding: 7px 8px;
-  border-radius: 11px;
-  border: 1.5px solid rgba(255, 255, 255, 0.26);
-  background: rgba(255, 255, 255, 0.08);
-  color: #cfe0ee;
+  border-radius: 13px;
+  border: 2px solid #d6c8b4;
+  background: #ffffff;
+  color: #4d3b2b;
   font-family: inherit;
-  font-size: 0.72rem;
+  font-size: 14.5px;
   font-weight: 900;
   line-height: 1.25;
   cursor: pointer;
@@ -667,26 +705,26 @@
 }
 
 .settings-toggle-btn.is-on {
-  border-color: #58d68d;
-  background: rgba(88, 214, 141, 0.22);
-  color: #d9ffea;
+  border-color: #22c55e;
+  background: #dcfce7;
+  color: #104a26;
 }
 
 .debug-btn-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 6px;
+  gap: 7px;
 }
 
 .debug-btn {
-  min-block-size: 40px;
-  padding: 6px 8px;
-  border-radius: 11px;
-  border: 1.5px solid rgba(255, 209, 92, 0.48);
-  background: rgba(255, 209, 92, 0.14);
-  color: #fff3c4;
+  min-block-size: 42px;
+  padding: 7px 8px;
+  border-radius: 13px;
+  border: 2px solid #eab338;
+  background: #fff8df;
+  color: #5c3100;
   font-family: inherit;
-  font-size: 0.71rem;
+  font-size: 14px;
   font-weight: 800;
   line-height: 1.25;
   cursor: pointer;
@@ -704,14 +742,14 @@
 }
 
 .debug-era-btn {
-  min-block-size: 38px;
+  min-block-size: 40px;
   padding: 5px 4px;
-  border-radius: 10px;
-  border: 1.5px solid rgba(127, 243, 255, 0.45);
-  background: rgba(56, 232, 255, 0.12);
-  color: #c9f8ff;
+  border-radius: 11px;
+  border: 2px solid #58baf2;
+  background: #ebf8ff;
+  color: #0e4a73;
   font-family: inherit;
-  font-size: 0.68rem;
+  font-size: 13.5px;
   font-weight: 900;
   cursor: pointer;
   touch-action: manipulation;
@@ -719,14 +757,14 @@
 
 .debug-danger-btn {
   width: 100%;
-  min-block-size: 40px;
-  padding: 7px 10px;
-  border-radius: 11px;
-  border: 1.5px solid rgba(255, 92, 92, 0.72);
-  background: rgba(180, 32, 32, 0.34);
-  color: #ffd4d4;
+  min-block-size: 42px;
+  padding: 8px 10px;
+  border-radius: 13px;
+  border: 2px solid #ef4444;
+  background: #fee2e2;
+  color: #991b1b;
   font-family: inherit;
-  font-size: 0.74rem;
+  font-size: 14.5px;
   font-weight: 900;
   cursor: pointer;
   touch-action: manipulation;

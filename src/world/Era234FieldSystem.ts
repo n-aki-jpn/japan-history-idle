@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { AssetManager, HybridSpriteHandle } from '../core/AssetManager';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
 import type { EraConfig, EraId, ItemId } from '../types/game';
 import { MultiItemInstancedPool } from './ItemStackRenderer';
@@ -94,6 +95,7 @@ interface ShipmentDockRuntime {
   vehicleHomeY: number;
   vehicleHomeZ: number;
   vehicleGroup: THREE.Group;
+  vehicleSprite: HybridSpriteHandle | null;
   cargoVisuals: THREE.Object3D[];
   trailMesh: THREE.Mesh | null;
   ringMesh: THREE.Mesh;
@@ -140,6 +142,8 @@ export class Era234FieldSystem {
   private readonly eraId: EraId;
   private readonly activeEra: boolean;
   private readonly palette: ToonMaterialPalette;
+  private readonly assetManager?: AssetManager;
+  private readonly hybridSprites: HybridSpriteHandle[] = [];
   private readonly itemPool: MultiItemInstancedPool | null = null;
 
   private regrowMult = 1;
@@ -190,10 +194,11 @@ export class Era234FieldSystem {
     z: 0,
   };
 
-  constructor(era: EraConfig, palette: ToonMaterialPalette) {
+  constructor(era: EraConfig, palette: ToonMaterialPalette, assetManager?: AssetManager) {
     this.eraId = era.id;
     this.activeEra = era.id !== 'jomon';
     this.palette = palette;
+    this.assetManager = assetManager;
 
     if (!this.activeEra) {
       return;
@@ -498,11 +503,13 @@ export class Era234FieldSystem {
     rootGroup.position.set(x, 0, z);
     const visualGroup = new THREE.Group();
     rootGroup.add(visualGroup);
+    const fallbackGroup = new THREE.Group();
+    visualGroup.add(fallbackGroup);
 
     const bodyMeshes: THREE.Mesh[] = [];
     const origMats: THREE.Material[] = [];
     const trackPart = (mesh: THREE.Mesh, flashable = true): THREE.Mesh => {
-      visualGroup.add(mesh);
+      fallbackGroup.add(mesh);
       if (flashable) {
         bodyMeshes.push(mesh);
         origMats.push(mesh.material as THREE.Material);
@@ -527,7 +534,7 @@ export class Era234FieldSystem {
         this.basic('fish_pool', { color: 0x2699d6, transparent: true, opacity: 0.42, depthWrite: false })
       );
       poolDisc.position.y = 0.03;
-      visualGroup.add(poolDisc);
+      fallbackGroup.add(poolDisc);
 
       const rippleGeo = this.trackGeo(new THREE.RingGeometry(0.32, 0.42, 20));
       rippleGeo.rotateX(-Math.PI / 2);
@@ -542,7 +549,7 @@ export class Era234FieldSystem {
         })
       );
       rippleMesh.position.y = 0.045;
-      visualGroup.add(rippleMesh);
+      fallbackGroup.add(rippleMesh);
 
       const post = trackPart(
         new THREE.Mesh(
@@ -555,7 +562,7 @@ export class Era234FieldSystem {
 
       const fishPivot = new THREE.Group();
       fishPivot.position.set(0, 0.22, 0);
-      visualGroup.add(fishPivot);
+      fallbackGroup.add(fishPivot);
       const fishBody = new THREE.Mesh(
         this.trackGeo(new THREE.OctahedronGeometry(0.18, 1)),
         this.toon('fish_node', 0x3b9ee8, 0x104068, 0.2)
@@ -763,7 +770,7 @@ export class Era234FieldSystem {
 
       const corePivot = new THREE.Group();
       corePivot.position.set(0, 0.94, 0);
-      visualGroup.add(corePivot);
+      fallbackGroup.add(corePivot);
 
       const core = new THREE.Mesh(this.trackGeo(new THREE.OctahedronGeometry(0.24, 0)), coreMat);
       core.castShadow = true;
@@ -777,6 +784,18 @@ export class Era234FieldSystem {
       origMats.push(core.material as THREE.Material, ring.material as THREE.Material);
       spinPart = corePivot;
     }
+
+    const nodeSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: visualGroup,
+        fallbackObj: fallbackGroup,
+        era: this.eraId,
+        id: `node_${kind}`,
+        width: 1.38,
+        height: 1.38,
+        shadowRadius: 0.46,
+      }) ?? null;
+    if (nodeSprite) this.hybridSprites.push(nodeSprite);
 
     const { hpBarGroup, hpFillMesh } = this.createHpBar(0.84, `hp_${kind}`, hpColor);
     hpBarGroup.position.set(0, hpY, 0);
@@ -888,7 +907,9 @@ export class Era234FieldSystem {
         outputLabel: '📤 ⚔️ 日本刀',
         visualKind: 'blacksmith',
       },
-      this.palette
+      this.palette,
+      this.eraId,
+      this.assetManager
     );
     const kiln = new ProcessorStation(
       {
@@ -908,7 +929,9 @@ export class Era234FieldSystem {
         outputCols: 3,
         outputRows: 2,
       },
-      this.palette
+      this.palette,
+      this.eraId,
+      this.assetManager
     );
     this.stations.push(blacksmith, kiln);
     this.group.add(blacksmith.group, kiln.group);
@@ -924,6 +947,8 @@ export class Era234FieldSystem {
     const stall = new THREE.Group();
     stall.position.set(0, 0, 0);
     this.group.add(stall);
+    const stallFallback = new THREE.Group();
+    stall.add(stallFallback);
 
     const cedarMat = this.toon('sushi_cedar', 0xd8a86a);
     const darkWood = this.toon('sushi_dark', 0x5b3920);
@@ -933,17 +958,17 @@ export class Era234FieldSystem {
     const base = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.48, 0.5, 1.32)), darkWood);
     base.position.set(0, 0.25, 0);
     base.castShadow = true;
-    stall.add(base);
+    stallFallback.add(base);
 
     const counter = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.62, 0.08, 1.44)), cedarMat);
     counter.position.set(0, 0.54, 0);
     counter.castShadow = true;
-    stall.add(counter);
+    stallFallback.add(counter);
 
     // 寿司ネタ台（白飯＋赤いマグロ・サーモン風トッピング）
     const tray = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.28, 0.05, 0.68)), cedarMat);
     tray.position.set(0.06, 0.6, 0);
-    stall.add(tray);
+    stallFallback.add(tray);
     const riceMat = this.toon('sushi_rice', 0xfaf7ee);
     const tunaMat = this.toon('sushi_tuna', 0xe2473b);
     const sushiGeo = this.trackGeo(new THREE.BoxGeometry(0.11, 0.05, 0.09));
@@ -953,7 +978,7 @@ export class Era234FieldSystem {
       const t = new THREE.Mesh(sushiGeo, tunaMat);
       t.scale.set(1.06, 0.48, 1.06);
       t.position.set(0.06, 0.685, i * 0.12);
-      stall.add(r, t);
+      stallFallback.add(r, t);
     }
 
     // 柱＋瓦屋根＋藍色の暖簾（のれん）
@@ -962,20 +987,32 @@ export class Era234FieldSystem {
       const p = new THREE.Mesh(postGeo, darkWood);
       p.position.set(-0.08, 0.71, pz);
       p.castShadow = true;
-      stall.add(p);
+      stallFallback.add(p);
     }
     const roof = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.02, 0.14, 1.62)), tileRoofMat);
     roof.position.set(0, 1.48, 0);
     roof.rotation.z = -0.15;
     roof.castShadow = true;
-    stall.add(roof);
+    stallFallback.add(roof);
 
     const norenGeo = this.trackGeo(new THREE.BoxGeometry(0.04, 0.34, 0.28));
     for (let i = 0; i < 4; i++) {
       const n = new THREE.Mesh(norenGeo, norenMat);
       n.position.set(0.32, 1.24, -0.48 + i * 0.32);
-      stall.add(n);
+      stallFallback.add(n);
     }
+
+    const sushiSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: stall,
+        fallbackObj: stallFallback,
+        era: this.eraId,
+        id: 'edo_sushi',
+        width: 2.25,
+        height: 2.1,
+        shadowRadius: 0.75,
+      }) ?? null;
+    if (sushiSprite) this.hybridSprites.push(sushiSprite);
 
     const sign = this.createPillLabel('🍣 寿司屋台', '#ffe066', 290);
     sign.scale.set(2.2, 0.58, 1);
@@ -1002,6 +1039,8 @@ export class Era234FieldSystem {
     const ship = new THREE.Group();
     ship.position.set(vehicleHomeX, vehicleHomeY, vehicleHomeZ);
     this.group.add(ship);
+    const shipFallback = new THREE.Group();
+    ship.add(shipFallback);
 
     const hullMat = this.toon('ship_hull', 0x6f4627);
     const deckMat = this.toon('ship_deck', 0xb6844b);
@@ -1024,7 +1063,19 @@ export class Era234FieldSystem {
     sail.castShadow = true;
     const flag = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.55, 0.28, 0.03)), flagMat);
     flag.position.set(0.32, 3.15, -0.1);
-    ship.add(hull, deck, bow, mast, sail, flag);
+    shipFallback.add(hull, deck, bow, mast, sail, flag);
+
+    const shipSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: ship,
+        fallbackObj: shipFallback,
+        era: this.eraId,
+        id: 'vehicle_kitamaebune',
+        width: 3.6,
+        height: 3.4,
+        shadowRadius: 1.15,
+      }) ?? null;
+    if (shipSprite) this.hybridSprites.push(shipSprite);
 
     // 積載済み刀箱ビジュアル（最大4個）
     const cargoVisuals: THREE.Object3D[] = [];
@@ -1054,6 +1105,7 @@ export class Era234FieldSystem {
       vehicleHomeY,
       vehicleHomeZ,
       vehicleGroup: ship,
+      vehicleSprite: shipSprite,
       cargoVisuals,
       trailMesh: null,
       badgePrefix: '⛵ 北前船 ⚔️',
@@ -1123,7 +1175,9 @@ export class Era234FieldSystem {
         outputLabel: '📤 🧵 生糸',
         visualKind: 'silk_factory',
       },
-      this.palette
+      this.palette,
+      this.eraId,
+      this.assetManager
     );
 
     const furnace = new ProcessorStation(
@@ -1147,7 +1201,9 @@ export class Era234FieldSystem {
         outputCols: 3,
         outputRows: 2,
       },
-      this.palette
+      this.palette,
+      this.eraId,
+      this.assetManager
     );
 
     this.stations.push(silkMill, furnace);
@@ -1161,38 +1217,52 @@ export class Era234FieldSystem {
     const kiosk = new THREE.Group();
     kiosk.position.set(0, 0, 0);
     this.group.add(kiosk);
+    const kioskFallback = new THREE.Group();
+    kiosk.add(kioskFallback);
 
-    const brickMat = this.toon('ex_brick', 0xa84738);
-    const stoneMat = this.toon('ex_stone', 0xd8d3c6);
-    const roofMat = this.toon('ex_roof', 0x2c3e50);
+    const brickMat = this.toon('ex_brick', 0xb85242);
+    const stoneMat = this.toon('ex_stone', 0xe5dfd2);
+    const roofMat = this.toon('ex_roof', 0x354b60);
     const goldMat = this.toon('ex_gold', 0xe5be4a);
 
     const base = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.68, 0.62, 1.45)), brickMat);
     base.position.set(0, 0.31, 0);
     base.castShadow = true;
-    kiosk.add(base);
+    kioskFallback.add(base);
 
     const ledge = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.78, 0.1, 1.56)), stoneMat);
     ledge.position.set(0, 0.64, 0);
-    kiosk.add(ledge);
+    kioskFallback.add(ledge);
 
     const colGeo = this.trackGeo(new THREE.CylinderGeometry(0.065, 0.07, 1.0, 8));
     for (const cz of [-0.62, 0.62]) {
       const col = new THREE.Mesh(colGeo, stoneMat);
       col.position.set(0, 1.16, cz);
       col.castShadow = true;
-      kiosk.add(col);
+      kioskFallback.add(col);
     }
 
     const pediment = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.88, 0.24, 1.66)), roofMat);
     pediment.position.set(0, 1.72, 0);
     pediment.castShadow = true;
-    kiosk.add(pediment);
+    kioskFallback.add(pediment);
 
     const emblem = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.18, 0.18, 0.08, 12)), goldMat);
     emblem.rotation.z = Math.PI / 2;
     emblem.position.set(0.44, 1.72, 0);
-    kiosk.add(emblem);
+    kioskFallback.add(emblem);
+
+    const bankSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: kiosk,
+        fallbackObj: kioskFallback,
+        era: this.eraId,
+        id: 'meiji_bank',
+        width: 2.35,
+        height: 2.2,
+        shadowRadius: 0.78,
+      }) ?? null;
+    if (bankSprite) this.hybridSprites.push(bankSprite);
 
     const sign = this.createPillLabel('🏛️ 中央取引所', '#ffd54f', 320);
     sign.scale.set(2.35, 0.59, 1);
@@ -1235,6 +1305,8 @@ export class Era234FieldSystem {
     const train = new THREE.Group();
     train.position.set(vehicleHomeX, vehicleHomeY, vehicleHomeZ);
     this.group.add(train);
+    const trainFallback = new THREE.Group();
+    train.add(trainFallback);
 
     const blackMat = this.toon('dock_sl_black', 0x20242c);
     const brassMat = this.toon('dock_sl_brass', 0xe2b84a);
@@ -1273,11 +1345,23 @@ export class Era234FieldSystem {
       for (const wz of [-0.48, 0.48]) {
         const w = new THREE.Mesh(wheelGeo, wheelMat);
         w.position.set(wx, 0.24, wz);
-        train.add(w);
+        trainFallback.add(w);
       }
     }
 
-    train.add(boiler, band, chimney, cab, wagon);
+    trainFallback.add(boiler, band, chimney, cab, wagon);
+
+    const slSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: train,
+        fallbackObj: trainFallback,
+        era: this.eraId,
+        id: 'vehicle_steam_locomotive',
+        width: 4.2,
+        height: 2.4,
+        shadowRadius: 1.0,
+      }) ?? null;
+    if (slSprite) this.hybridSprites.push(slSprite);
 
     // 貨車上の生糸クレート（最大4個）
     const cargoVisuals: THREE.Object3D[] = [];
@@ -1301,6 +1385,7 @@ export class Era234FieldSystem {
       vehicleHomeY,
       vehicleHomeZ,
       vehicleGroup: train,
+      vehicleSprite: slSprite,
       cargoVisuals,
       trailMesh: null,
       badgePrefix: '🚂 SL貨車 🧵',
@@ -1355,7 +1440,9 @@ export class Era234FieldSystem {
         outputLabel: '📤 🖥️ AIチップ',
         visualKind: 'semicon_fab',
       },
-      this.palette
+      this.palette,
+      this.eraId,
+      this.assetManager
     );
 
     const robotLine = new ProcessorStation(
@@ -1374,7 +1461,9 @@ export class Era234FieldSystem {
         outputLabel: '📤 🚗 家電・EV',
         visualKind: 'robot_line',
       },
-      this.palette
+      this.palette,
+      this.eraId,
+      this.assetManager
     );
 
     const hightechFab = new ProcessorStation(
@@ -1398,7 +1487,9 @@ export class Era234FieldSystem {
         outputCols: 3,
         outputRows: 2,
       },
-      this.palette
+      this.palette,
+      this.eraId,
+      this.assetManager
     );
 
     this.stations.push(semicon, robotLine, hightechFab);
@@ -1412,6 +1503,8 @@ export class Era234FieldSystem {
     const street = new THREE.Group();
     street.position.set(0, 0, 0);
     this.group.add(street);
+    const streetFallback = new THREE.Group();
+    street.add(streetFallback);
 
     const bodyGeo = this.trackGeo(new THREE.BoxGeometry(0.56, 1.38, 0.56));
     const screenGeo = this.trackGeo(new THREE.BoxGeometry(0.05, 0.68, 0.42));
@@ -1436,7 +1529,7 @@ export class Era234FieldSystem {
       const slot = new THREE.Mesh(slotGeo, slotMat);
       slot.position.set(0.28, 0.32, zOff);
 
-      street.add(body, screen, slot);
+      streetFallback.add(body, screen, slot);
     }
 
     const canopy = new THREE.Mesh(
@@ -1444,7 +1537,19 @@ export class Era234FieldSystem {
       this.toon('vm_canopy', 0xdde8f5, 0x22a8ff, 0.35)
     );
     canopy.position.set(0.05, 1.56, 0);
-    street.add(canopy);
+    streetFallback.add(canopy);
+
+    const vendSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: street,
+        fallbackObj: streetFallback,
+        era: this.eraId,
+        id: 'reiwa_vending',
+        width: 2.4,
+        height: 2.15,
+        shadowRadius: 0.78,
+      }) ?? null;
+    if (vendSprite) this.hybridSprites.push(vendSprite);
 
     const sign = this.createPillLabel('🥤 自販機ストリート', '#48f0ff', 350);
     sign.scale.set(2.5, 0.6, 1);
@@ -1488,6 +1593,8 @@ export class Era234FieldSystem {
     const train = new THREE.Group();
     train.position.set(vehicleHomeX, vehicleHomeY, vehicleHomeZ);
     this.group.add(train);
+    const trainFallback = new THREE.Group();
+    train.add(trainFallback);
 
     const whiteMat = this.toon('sk_dock_white', 0xf4f9ff);
     const blueMat = this.toon('sk_dock_blue', 0x1968d8);
@@ -1519,7 +1626,20 @@ export class Era234FieldSystem {
     trailMesh.position.set(-5.3, 0.42, 0);
     trailMesh.visible = false;
 
-    train.add(noseCar, stripe1, noseCone, cockpit, car2, stripe2, trailMesh);
+    trainFallback.add(noseCar, stripe1, noseCone, cockpit, car2, stripe2);
+    train.add(trailMesh);
+
+    const skSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: train,
+        fallbackObj: trainFallback,
+        era: this.eraId,
+        id: 'vehicle_shinkansen',
+        width: 4.8,
+        height: 2.1,
+        shadowRadius: 1.0,
+      }) ?? null;
+    if (skSprite) this.hybridSprites.push(skSprite);
 
     // 積載済み EV/家電ポッド表示（最大4個）
     const cargoVisuals: THREE.Object3D[] = [];
@@ -1543,6 +1663,7 @@ export class Era234FieldSystem {
       vehicleHomeY,
       vehicleHomeZ,
       vehicleGroup: train,
+      vehicleSprite: skSprite,
       cargoVisuals,
       trailMesh,
       badgePrefix: '🚅 新幹線出荷 🚗',
@@ -1645,6 +1766,8 @@ export class Era234FieldSystem {
     const group = new THREE.Group();
     const bodyPivot = new THREE.Group();
     group.add(bodyPivot);
+    const fallbackGroup = new THREE.Group();
+    bodyPivot.add(fallbackGroup);
 
     const shadowGeo = this.trackGeo(new THREE.CircleGeometry(0.28, 14));
     shadowGeo.rotateX(-Math.PI / 2);
@@ -1653,7 +1776,7 @@ export class Era234FieldSystem {
       this.basic('buyer_shadow', { color: 0x0b1a24, transparent: true, opacity: 0.25, depthWrite: false })
     );
     shadow.position.y = 0.02;
-    group.add(shadow);
+    fallbackGroup.add(shadow);
 
     const paletteColors =
       eraStyle === 'edo'
@@ -1678,7 +1801,7 @@ export class Era234FieldSystem {
       hairMat
     );
     hair.position.y = 0.82;
-    bodyPivot.add(body, head, hair);
+    fallbackGroup.add(body, head, hair);
 
     if (eraStyle === 'edo') {
       // 着物の帯＋髷（まげ）
@@ -1689,7 +1812,7 @@ export class Era234FieldSystem {
       obi.position.y = 0.34;
       const topknot = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.075, 8, 7)), hairMat);
       topknot.position.set(0, 1.04, -0.02);
-      bodyPivot.add(obi, topknot);
+      fallbackGroup.add(obi, topknot);
     } else if (eraStyle === 'meiji') {
       // 山高帽（ボーラーハット）
       const hatMat = this.toon('meiji_hat', 0x22252d);
@@ -1697,7 +1820,7 @@ export class Era234FieldSystem {
       brim.position.y = 0.96;
       const crown = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.19, 10, 8)), hatMat);
       crown.position.y = 1.03;
-      bodyPivot.add(brim, crown);
+      fallbackGroup.add(brim, crown);
     } else {
       // 未来市民のネオンバイザー
       const visor = new THREE.Mesh(
@@ -1705,8 +1828,20 @@ export class Era234FieldSystem {
         this.basic('reiwa_visor', { color: 0x48f0ff })
       );
       visor.position.set(0, 0.82, 0.17);
-      bodyPivot.add(visor);
+      fallbackGroup.add(visor);
     }
+
+    const buyerSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: bodyPivot,
+        fallbackObj: fallbackGroup,
+        era: this.eraId,
+        id: `customer_${variant % 3}`,
+        width: 0.95,
+        height: 1.15,
+        shadowRadius: 0.28,
+      }) ?? null;
+    if (buyerSprite) this.hybridSprites.push(buyerSprite);
 
     return { group, bodyPivot };
   }
@@ -1766,6 +1901,7 @@ export class Era234FieldSystem {
     vehicleHomeY: number;
     vehicleHomeZ: number;
     vehicleGroup: THREE.Group;
+    vehicleSprite: HybridSpriteHandle | null;
     cargoVisuals: THREE.Object3D[];
     trailMesh: THREE.Mesh | null;
     badgePrefix: string;
@@ -1834,6 +1970,7 @@ export class Era234FieldSystem {
       vehicleHomeY: params.vehicleHomeY,
       vehicleHomeZ: params.vehicleHomeZ,
       vehicleGroup: params.vehicleGroup,
+      vehicleSprite: params.vehicleSprite,
       cargoVisuals: params.cargoVisuals,
       trailMesh: params.trailMesh,
       ringMesh,
@@ -2454,6 +2591,9 @@ export class Era234FieldSystem {
       return;
     }
 
+    const prevX = dock.vehicleGroup.position.x;
+    const prevZ = dock.vehicleGroup.position.z;
+
     if (this.eraId === 'edo') {
       // 北前船：前半で大海原へ出航(+Z/+X)、後半で帰港
       if (t < 0.55) {
@@ -2533,9 +2673,20 @@ export class Era234FieldSystem {
         if (dock.trailMesh) dock.trailMesh.visible = u < 0.72;
       }
     }
+
+    const mvX = dock.vehicleGroup.position.x - prevX;
+    const mvZ = dock.vehicleGroup.position.z - prevZ;
+    if (Math.hypot(mvX, mvZ) > 0.001) {
+      dock.vehicleSprite?.setFacingDirection((mvX - mvZ) * Math.SQRT1_2);
+    }
   }
 
   public dispose(): void {
+    for (const hs of this.hybridSprites) {
+      hs.dispose();
+    }
+    this.hybridSprites.length = 0;
+
     for (let i = 0; i < this.stations.length; i++) {
       this.stations[i]?.dispose();
     }

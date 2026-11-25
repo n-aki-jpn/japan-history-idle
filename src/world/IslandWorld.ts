@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { AssetManager } from '../core/AssetManager';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
 import { TILE_SIZE } from '../data/eras';
 import { ITEM_DEFS } from '../data/items';
@@ -88,39 +89,58 @@ type SurfaceStyle =
   | 'reiwa_solar_floor'
   | 'reiwa_cleanroom_plaza';
 
-/** 縄文13×13マップのゾーン色分けカラー定数 */
+/** 縄文13×13マップのゾーン色分けカラー定数（明るく温かい日差しパレット） */
 const JOMON_SURFACE_COLORS: Record<'meadow' | 'forest' | 'plaza_dirt' | 'yard_dirt', number> = {
-  meadow: 0x78c850,
-  forest: 0x3f8244,
-  plaza_dirt: 0xe0c088,
-  yard_dirt: 0xd2ae78,
+  meadow: 0x7ad64e,
+  forest: 0x4da64c,
+  plaza_dirt: 0xebd09a,
+  yard_dirt: 0xdfbc82,
 };
 
-/** 江戸・明治・令和の時代別ゾーン上面カラー定数（旧時代と一切混在させない100%固有パレット） */
+/** 江戸・明治・令和の時代別ゾーン上面カラー定数（参考画風4枚に合わせた明るく鮮やかなパレット） */
 const ERA234_SURFACE_COLORS: Record<
   Exclude<SurfaceStyle, 'ground' | 'paddy' | 'stone' | 'meadow' | 'forest' | 'plaza_dirt' | 'yard_dirt'>,
   number
 > = {
-  // 江戸：石畳・砂利広場・鉄山赤土・スレート採石場・木造桟橋・工房土間
-  edo_stone_road: 0xb9b4a8,
-  edo_tatami_sand: 0xd9cbb0,
-  edo_mine_earth: 0x7c5a44,
-  edo_quarry_slate: 0x89929c,
-  edo_pier_timber: 0x9c6e42,
-  edo_workyard: 0x9a8c7a,
-  // 明治：赤レンガ・石畳・桑畑グリーン・炭鉱ダークスレート・工業砂利
-  meiji_terracotta_brick: 0xb35c49,
-  meiji_cobblestone: 0x948980,
-  meiji_mulberry_green: 0x5c9c4e,
-  meiji_coal_slate: 0x454b54,
-  meiji_industrial_gravel: 0x7e7670,
-  // 令和：ダークサイバースレート・ネオン道路・クリスタル鉱床・ソーラー床・クリーンルームプラザ
-  reiwa_cyber_slate: 0x2d3b4d,
-  reiwa_neon_road: 0x1d293a,
-  reiwa_crystal_basin: 0x2a4566,
-  reiwa_solar_floor: 0x203a52,
-  reiwa_cleanroom_plaza: 0x455a73,
+  // 江戸：明るい石畳・砂利広場・鉄山赤土・スレート採石場・木造桟橋・工房土間
+  edo_stone_road: 0xd8d0be,
+  edo_tatami_sand: 0xe8dbbe,
+  edo_mine_earth: 0x9c7554,
+  edo_quarry_slate: 0xa0aab4,
+  edo_pier_timber: 0xb88652,
+  edo_workyard: 0xbba890,
+  // 明治（03_meiji_era_main_style.jpg 基準）：温かなサンド＆赤レンガ・石畳・桑畑グリーン
+  meiji_terracotta_brick: 0xc66e54,
+  meiji_cobblestone: 0xd9c5a2,
+  meiji_mulberry_green: 0x74c658,
+  meiji_coal_slate: 0x6b7480,
+  meiji_industrial_gravel: 0xc5b296,
+  // 令和（04_reiwa_future_era.jpg 基準）：明るい白銀プラザ・爽やかシアン光彩・クリーンな未来都市
+  reiwa_cyber_slate: 0xe6eff8,
+  reiwa_neon_road: 0xc9d7e6,
+  reiwa_crystal_basin: 0x8ad8f8,
+  reiwa_solar_floor: 0x88dca4,
+  reiwa_cleanroom_plaza: 0xf2f7fd,
 };
+
+interface CloudClusterDef {
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  driftSpeed: number;
+  driftRange: number;
+  phase: number;
+  scale: number;
+}
+
+const CLOUD_PUFF_OFFSETS: readonly [number, number, number, number][] = [
+  [0, 0.08, 0, 1.0],
+  [-0.78, -0.05, 0.14, 0.72],
+  [0.82, -0.04, -0.1, 0.76],
+  [-0.32, 0.22, -0.35, 0.68],
+  [0.36, 0.18, 0.34, 0.64],
+];
+const CLOUD_CLUSTER_COUNT = 16;
 
 /**
  * 時代別の浮島ワールド管理
@@ -157,6 +177,10 @@ export class IslandWorld {
   private readonly starterBaseInstancedMeshes: THREE.InstancedMesh[] = [];
   private readonly ambientFxMesh: THREE.InstancedMesh;
   private readonly waterfallDropsMesh: THREE.InstancedMesh;
+  private readonly waterfallFoamMesh: THREE.InstancedMesh;
+  private readonly waterfallRippleMesh: THREE.InstancedMesh;
+  private readonly cloudMesh: THREE.InstancedMesh;
+  private readonly clouds: CloudClusterDef[] = [];
   private readonly burstParticlesMesh: THREE.InstancedMesh;
   private readonly burstPool: BurstParticle[] = [];
   private readonly waterWaveRings: THREE.Mesh[] = [];
@@ -164,20 +188,23 @@ export class IslandWorld {
   private readonly dummy = new THREE.Object3D();
   private readonly hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 
-  // 滝しぶき・環境パーティクルの基準位置（時代ごとの初期タイル座標から動的取得）
+  // 滝しぶき・環境パーティクルの基準位置（複数滝タイルに完全対応）
+  private readonly waterfallOrigins: { x: number; edgeZ: number }[] = [];
   private readonly hasWaterfallTile: boolean;
-  private readonly waterfallOriginX: number;
-  private readonly waterfallEdgeZ: number;
+  private readonly waterfallDropCount: number;
+  private readonly waterfallFoamCount: number;
   private readonly hasSakuraTile: boolean;
   private readonly ambientOriginX: number;
   private readonly ambientOriginZ: number;
 
-  constructor(era: EraConfig, palette: ToonMaterialPalette) {
+  constructor(era: EraConfig, palette: ToonMaterialPalette, assetManager?: AssetManager) {
     this.era = era;
     this.palette = palette;
     this.ctx = {
       palette,
       era,
+      assetManager,
+      hybridSprites: [],
       geoCache: new Map(),
       geometries: [],
       materials: [],
@@ -186,10 +213,18 @@ export class IslandWorld {
       swingers: [],
     };
 
-    const wfTile = era.starterTiles.find((t) => t.kind === 'waterfall');
-    this.hasWaterfallTile = Boolean(wfTile);
-    this.waterfallOriginX = wfTile ? wfTile.gridX * TILE_SIZE : 0;
-    this.waterfallEdgeZ = wfTile ? wfTile.gridY * TILE_SIZE + TILE_SIZE * 0.52 : TILE_SIZE * 1.52;
+    for (const tile of era.starterTiles) {
+      if (tile.kind === 'waterfall') {
+        this.waterfallOrigins.push({
+          x: tile.gridX * TILE_SIZE,
+          edgeZ: tile.gridY * TILE_SIZE + TILE_SIZE * 0.52,
+        });
+      }
+    }
+    this.hasWaterfallTile = this.waterfallOrigins.length > 0;
+    const wfCount = Math.max(1, this.waterfallOrigins.length);
+    this.waterfallDropCount = wfCount * 18;
+    this.waterfallFoamCount = wfCount * 9;
 
     const sakuraTile = era.starterTiles.find((t) => t.kind === 'sakura');
     this.hasSakuraTile = Boolean(sakuraTile);
@@ -198,7 +233,20 @@ export class IslandWorld {
 
     this.buildOceanEnvironment();
     this.buildStarterIsland();
+    this.buildIslandRimAndCliffTrim();
     this.buildExpansionPads();
+
+    // 外周のふわふわ白い雲（InstancedMesh 1ドローコール、画面外縁を明るく彩る）
+    const cloudGeo = this.cachedGeo('cloud_puff', () => new THREE.SphereGeometry(1, 10, 8));
+    const cloudMat = palette.toon('fluffy_cloud', 0xffffff, 0xe8f6ff, 0.42);
+    this.cloudMesh = new THREE.InstancedMesh(
+      cloudGeo,
+      cloudMat,
+      CLOUD_CLUSTER_COUNT * CLOUD_PUFF_OFFSETS.length
+    );
+    this.cloudMesh.frustumCulled = false;
+    this.initCloudClusters();
+    this.rootGroup.add(this.cloudMesh);
 
     // 環境パーティクル（桜吹雪／火の粉／データ粒。桜タイルがない時代では非表示）
     const petalGeo = this.cachedGeo('petal', () => new THREE.PlaneGeometry(0.13, 0.09));
@@ -208,13 +256,38 @@ export class IslandWorld {
     this.ambientFxMesh.visible = this.hasSakuraTile;
     this.rootGroup.add(this.ambientFxMesh);
 
-    // 滝しぶき
+    // 滝しぶき（全滝タイル対応）
     const dropGeo = this.cachedGeo('drop', () => new THREE.BoxGeometry(0.14, 0.14, 0.14));
-    const dropMat = palette.basic('waterfall_foam', { color: 0xe8fbff, transparent: true, opacity: 0.88 });
-    this.waterfallDropsMesh = new THREE.InstancedMesh(dropGeo, dropMat, 22);
+    const dropMat = palette.basic('waterfall_foam', { color: 0xf0fcff, transparent: true, opacity: 0.92 });
+    this.waterfallDropsMesh = new THREE.InstancedMesh(dropGeo, dropMat, this.waterfallDropCount);
     this.waterfallDropsMesh.frustumCulled = false;
     this.waterfallDropsMesh.visible = this.hasWaterfallTile;
     this.rootGroup.add(this.waterfallDropsMesh);
+
+    // 滝壺の白泡パフ（y = -0.39）
+    const wfFoamGeo = this.cachedGeo('wf_foam_puff', () => new THREE.SphereGeometry(0.19, 8, 6));
+    const wfFoamMat = palette.basic('wf_splash_puff', { color: 0xffffff, transparent: true, opacity: 0.92 });
+    this.waterfallFoamMesh = new THREE.InstancedMesh(wfFoamGeo, wfFoamMat, this.waterfallFoamCount);
+    this.waterfallFoamMesh.frustumCulled = false;
+    this.waterfallFoamMesh.visible = this.hasWaterfallTile;
+    this.rootGroup.add(this.waterfallFoamMesh);
+
+    // 滝壺の波紋リング（y = -0.41）
+    const wfRippleGeo = this.cachedGeo('wf_ripple_ring', () => {
+      const g = new THREE.RingGeometry(0.55, 0.72, 24);
+      g.rotateX(-Math.PI / 2);
+      return g;
+    });
+    const wfRippleMat = palette.basic('wf_ripple', {
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+    });
+    this.waterfallRippleMesh = new THREE.InstancedMesh(wfRippleGeo, wfRippleMat, wfCount * 2);
+    this.waterfallRippleMesh.frustumCulled = false;
+    this.waterfallRippleMesh.visible = this.hasWaterfallTile;
+    this.rootGroup.add(this.waterfallRippleMesh);
 
     // 領地解放時の祝福パーティクル
     const burstGeo = this.cachedGeo('burst', () => new THREE.OctahedronGeometry(0.13, 0));
@@ -247,16 +320,16 @@ export class IslandWorld {
       g.rotateX(-Math.PI / 2);
       return g;
     });
-    const seaMat = this.palette.toon('ocean_surface', this.era.oceanColor, 0x0b4f6c, 0.18);
+    const seaMat = this.palette.toon('ocean_surface', this.era.oceanColor, 0x1692d4, 0.24);
     const seaMesh = new THREE.Mesh(seaGeo, seaMat);
     seaMesh.position.y = -0.44;
     seaMesh.receiveShadow = true;
     this.rootGroup.add(seaMesh);
 
     const foamMat = this.palette.basic('ocean_foam_ring', {
-      color: 0xbef3ff,
+      color: 0xdcf8ff,
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.42,
       depthWrite: false,
     });
     const baseRadius = (this.era.mapHalfExtentTiles + 1.8) * TILE_SIZE;
@@ -351,6 +424,8 @@ export class IslandWorld {
         case 'reiwa_fab':
         case 'upgrade_tent':
           return 'reiwa_cleanroom_plaza';
+        case 'grove':
+          return 'ground';
         case 'reiwa_robot':
         case 'reiwa_station':
         case 'plaza':
@@ -387,7 +462,10 @@ export class IslandWorld {
 
   /** 時代に応じた岩盤カラーを返す */
   private getRockColor(): number {
-    return this.era.id === 'reiwa' ? 0x3b4150 : this.era.id === 'meiji' ? 0x5a504a : 0x6f655c;
+    if (this.era.id === 'reiwa') return 0x8ea4ba;
+    if (this.era.id === 'meiji') return 0x7a5743;
+    if (this.era.id === 'edo') return 0x7d6e61;
+    return 0x7e5a3b;
   }
 
   /** 初期浮島の生成（ベースブロックは SurfaceStyle 単位で InstancedMesh 化しドローコール削減） */
@@ -494,6 +572,214 @@ export class IslandWorld {
       this.upgradeRingMesh = res.upgradeRing ?? null;
       this.rootGroup.add(compactTent);
     }
+  }
+
+  /**
+   * 初期浮島の外周エッジを自動検出し、時代別の縁取りリップ＆崖面ディテールを
+   * すべて InstancedMesh にバッチ化して配置（60fps維持＆100% dispose対応）
+   */
+  private buildIslandRimAndCliffTrim(): void {
+    interface RimEdge {
+      x: number;
+      z: number;
+      rotY: number;
+      idx: number;
+    }
+    const edges: RimEdge[] = [];
+    const offset = TILE_SIZE * 0.506;
+    const dirs: readonly [number, number, number][] = [
+      [0, -1, 0],            // North
+      [0, 1, 0],             // South
+      [-1, 0, Math.PI / 2],  // West
+      [1, 0, Math.PI / 2],   // East
+    ];
+
+    for (const tile of this.era.starterTiles) {
+      const wx = tile.gridX * TILE_SIZE;
+      const wz = tile.gridY * TILE_SIZE;
+      for (const [dx, dz, rotY] of dirs) {
+        if (tile.kind === 'waterfall' && dz === 1) continue;
+        if (this.unlockedGridKeys.has(`${tile.gridX + dx},${tile.gridY + dz}`)) continue;
+        edges.push({
+          x: wx + dx * offset,
+          z: wz + dz * offset,
+          rotY,
+          idx: edges.length,
+        });
+      }
+    }
+    if (edges.length === 0) return;
+
+    const id = this.era.id;
+    const edgeLen = TILE_SIZE * 1.035;
+
+    // 1. 上縁のせり出しリップ（芝縁／石縁／白銀パラペット）
+    const lipColor =
+      id === 'jomon'
+        ? 0x82dc52
+        : id === 'edo'
+          ? 0x78d250
+          : id === 'meiji'
+            ? 0xe6dcc8
+            : 0xeef5fc;
+    const lipH = id === 'reiwa' ? 0.14 : 0.11;
+    const lipY = id === 'reiwa' ? 0.055 : 0.025;
+    const lipGeo = this.cachedGeo(`rim_lip_${id}`, () => new THREE.BoxGeometry(edgeLen, lipH, 0.18));
+    const lipInst = new THREE.InstancedMesh(lipGeo, this.palette.toon(`rim_lip_${id}`, lipColor), edges.length);
+    lipInst.receiveShadow = true;
+
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i]!;
+      this.dummy.position.set(e.x, lipY, e.z);
+      this.dummy.rotation.set(0, e.rotY, 0);
+      this.dummy.scale.set(1, 1, 1);
+      this.dummy.updateMatrix();
+      lipInst.setMatrixAt(i, this.dummy.matrix);
+    }
+    lipInst.instanceMatrix.needsUpdate = true;
+    lipInst.computeBoundingSphere();
+    this.rootGroup.add(lipInst);
+    this.starterBaseInstancedMeshes.push(lipInst);
+
+    // 2. 崖側面の時代固有トリム
+    if (id === 'jomon') {
+      // 縄文：木の根・太縄バンド（0xc49552）
+      const bandGeo = this.cachedGeo('rim_jomon_rope', () => new THREE.BoxGeometry(edgeLen * 0.96, 0.09, 0.12));
+      const bandInst = new THREE.InstancedMesh(bandGeo, this.palette.toon('rim_jomon_rope', 0xc49552), edges.length);
+      for (let i = 0; i < edges.length; i++) {
+        const e = edges[i]!;
+        this.dummy.position.set(e.x, -0.22 + (i % 2 === 0 ? 0.03 : -0.02), e.z);
+        this.dummy.rotation.set(0, e.rotY, i % 2 === 0 ? 0.05 : -0.05);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        bandInst.setMatrixAt(i, this.dummy.matrix);
+      }
+      bandInst.instanceMatrix.needsUpdate = true;
+      bandInst.computeBoundingSphere();
+      this.rootGroup.add(bandInst);
+      this.starterBaseInstancedMeshes.push(bandInst);
+    } else if (id === 'edo') {
+      // 江戸：段差のある城郭石垣（ishigaki 0x9ea3a8 / 0x7c8288）
+      const stoneGeo = this.cachedGeo('rim_edo_stone', () => new THREE.BoxGeometry(TILE_SIZE * 0.47, 0.17, 0.13));
+      const upperStoneInst = new THREE.InstancedMesh(
+        stoneGeo,
+        this.palette.toon('rim_edo_ishigaki_light', 0x9ea3a8),
+        edges.length * 2
+      );
+      const lowerStoneInst = new THREE.InstancedMesh(
+        stoneGeo,
+        this.palette.toon('rim_edo_ishigaki_dark', 0x7c8288),
+        edges.length * 2
+      );
+      let uIdx = 0;
+      let lIdx = 0;
+      for (let i = 0; i < edges.length; i++) {
+        const e = edges[i]!;
+        const tx = Math.cos(e.rotY);
+        const tz = -Math.sin(e.rotY);
+        for (const s of [-0.25, 0.25]) {
+          this.dummy.position.set(e.x + tx * TILE_SIZE * s, -0.16, e.z + tz * TILE_SIZE * s);
+          this.dummy.rotation.set(0, e.rotY, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          upperStoneInst.setMatrixAt(uIdx++, this.dummy.matrix);
+
+          this.dummy.position.set(
+            e.x + tx * TILE_SIZE * (s + 0.06),
+            -0.34,
+            e.z + tz * TILE_SIZE * (s + 0.06)
+          );
+          this.dummy.updateMatrix();
+          lowerStoneInst.setMatrixAt(lIdx++, this.dummy.matrix);
+        }
+      }
+      upperStoneInst.instanceMatrix.needsUpdate = true;
+      upperStoneInst.computeBoundingSphere();
+      lowerStoneInst.instanceMatrix.needsUpdate = true;
+      lowerStoneInst.computeBoundingSphere();
+      this.rootGroup.add(upperStoneInst, lowerStoneInst);
+      this.starterBaseInstancedMeshes.push(upperStoneInst, lowerStoneInst);
+    } else if (id === 'meiji') {
+      // 明治：赤レンガ護岸トリム（0xb85e46）
+      const brickGeo = this.cachedGeo('rim_meiji_brick', () => new THREE.BoxGeometry(edgeLen, 0.22, 0.13));
+      const brickInst = new THREE.InstancedMesh(brickGeo, this.palette.toon('rim_meiji_brick', 0xb85e46), edges.length);
+      for (let i = 0; i < edges.length; i++) {
+        const e = edges[i]!;
+        this.dummy.position.set(e.x, -0.22, e.z);
+        this.dummy.rotation.set(0, e.rotY, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        brickInst.setMatrixAt(i, this.dummy.matrix);
+      }
+      brickInst.instanceMatrix.needsUpdate = true;
+      brickInst.computeBoundingSphere();
+      this.rootGroup.add(brickInst);
+      this.starterBaseInstancedMeshes.push(brickInst);
+    } else {
+      // 令和：パステルシアンの発光ライン（0x4ceeff）
+      const glowGeo = this.cachedGeo('rim_reiwa_glow', () => new THREE.BoxGeometry(edgeLen, 0.065, 0.12));
+      const glowInst = new THREE.InstancedMesh(
+        glowGeo,
+        this.palette.basic('rim_reiwa_glow', { color: 0x4ceeff }),
+        edges.length
+      );
+      for (let i = 0; i < edges.length; i++) {
+        const e = edges[i]!;
+        this.dummy.position.set(e.x, -0.1, e.z);
+        this.dummy.rotation.set(0, e.rotY, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        glowInst.setMatrixAt(i, this.dummy.matrix);
+      }
+      glowInst.instanceMatrix.needsUpdate = true;
+      glowInst.computeBoundingSphere();
+      this.rootGroup.add(glowInst);
+      this.starterBaseInstancedMeshes.push(glowInst);
+    }
+  }
+
+  /** 外周海上に浮かぶ16個のふわふわ雲クラスタを初期化 */
+  private initCloudClusters(): void {
+    const innerR = (this.era.mapHalfExtentTiles + 5.4) * TILE_SIZE;
+    const bandR = 4.2 * TILE_SIZE;
+    for (let i = 0; i < CLOUD_CLUSTER_COUNT; i++) {
+      const angle = (i / CLOUD_CLUSTER_COUNT) * Math.PI * 2 + (i % 2 === 0 ? 0.12 : -0.08);
+      const r = innerR + ((i * 37) % 10) / 10 * bandR;
+      this.clouds.push({
+        baseX: Math.cos(angle) * r,
+        baseY: 2.6 + ((i * 23) % 10) * 0.16,
+        baseZ: Math.sin(angle) * r,
+        driftSpeed: 0.18 + (i % 4) * 0.05,
+        driftRange: 1.6 + (i % 3) * 0.7,
+        phase: i * 1.37,
+        scale: 1.55 + (i % 4) * 0.32,
+      });
+    }
+    this.updateClouds(0);
+  }
+
+  private updateClouds(elapsedSec: number): void {
+    let idx = 0;
+    for (let c = 0; c < this.clouds.length; c++) {
+      const cl = this.clouds[c]!;
+      const driftX = Math.sin(elapsedSec * cl.driftSpeed + cl.phase) * cl.driftRange;
+      const driftZ = Math.cos(elapsedSec * cl.driftSpeed * 0.7 + cl.phase) * (cl.driftRange * 0.45);
+      const bobY = Math.sin(elapsedSec * 0.8 + cl.phase) * 0.12;
+      for (let p = 0; p < CLOUD_PUFF_OFFSETS.length; p++) {
+        const off = CLOUD_PUFF_OFFSETS[p]!;
+        this.dummy.position.set(
+          cl.baseX + driftX + off[0] * cl.scale,
+          cl.baseY + bobY + off[1] * cl.scale,
+          cl.baseZ + driftZ + off[2] * cl.scale
+        );
+        this.dummy.rotation.set(0, 0, 0);
+        const r = off[3] * cl.scale;
+        this.dummy.scale.set(r, r * 0.56, r);
+        this.dummy.updateMatrix();
+        this.cloudMesh.setMatrixAt(idx++, this.dummy.matrix);
+      }
+    }
+    this.cloudMesh.instanceMatrix.needsUpdate = true;
   }
 
   /** 納品ゾーンの光るリングと看板 */
@@ -640,15 +926,15 @@ export class IslandWorld {
 
       const badgeCanvas = document.createElement('canvas');
       badgeCanvas.width = 540;
-      badgeCanvas.height = 230;
+      badgeCanvas.height = 248;
       const badgeTexture = new THREE.CanvasTexture(badgeCanvas);
       badgeTexture.colorSpace = THREE.SRGBColorSpace;
       this.ctx.textures.push(badgeTexture);
       const spriteMat = new THREE.SpriteMaterial({ map: badgeTexture, transparent: true, depthTest: false });
       this.ctx.materials.push(spriteMat);
       const badgeSprite = new THREE.Sprite(spriteMat);
-      badgeSprite.scale.set(3.55, 1.52, 1);
-      badgeSprite.position.set(0, 1.05, 0);
+      badgeSprite.scale.set(3.62, 1.66, 1);
+      badgeSprite.position.set(0, 1.08, 0);
       badgeSprite.renderOrder = 12;
       padGroup.add(badgeSprite);
 
@@ -1030,68 +1316,115 @@ export class IslandWorld {
     const h = pad.badgeCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    ctx.fillStyle = 'rgba(14, 22, 36, 0.95)';
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 7;
-    ctx.beginPath();
-    ctx.roundRect(10, 10, w - 20, h - 20, 32);
-    ctx.fill();
-    ctx.stroke();
+    const cardX = 12;
+    const cardY = 8;
+    const cardW = w - 24;
+    const cardH = h - 38;
+    const cardBottom = cardY + cardH;
+    const radius = 34;
 
-    const drawStrokedText = (
-      text: string,
-      cx: number,
-      cy: number,
-      fillColor: string,
-      strokeWidth: number
-    ): void => {
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.lineJoin = 'round';
-      ctx.miterLimit = 2;
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.68)';
-      ctx.shadowBlur = 6;
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = 3;
-      ctx.strokeStyle = '#071018';
-      ctx.lineWidth = strokeWidth;
-      ctx.strokeText(text, cx, cy);
-      ctx.shadowColor = 'transparent';
-      ctx.fillStyle = fillColor;
-      ctx.fillText(text, cx, cy);
+    // 吹き出し本体＋下向き三角形ポインターの結合パス
+    const traceSpeechBubble = (): void => {
+      ctx.beginPath();
+      ctx.moveTo(cardX + radius, cardY);
+      ctx.lineTo(cardX + cardW - radius, cardY);
+      ctx.quadraticCurveTo(cardX + cardW, cardY, cardX + cardW, cardY + radius);
+      ctx.lineTo(cardX + cardW, cardBottom - radius);
+      ctx.quadraticCurveTo(cardX + cardW, cardBottom, cardX + cardW - radius, cardBottom);
+      ctx.lineTo(w / 2 + 22, cardBottom);
+      ctx.lineTo(w / 2, h - 8);
+      ctx.lineTo(w / 2 - 22, cardBottom);
+      ctx.lineTo(cardX + radius, cardBottom);
+      ctx.quadraticCurveTo(cardX, cardBottom, cardX, cardBottom - radius);
+      ctx.lineTo(cardX, cardY + radius);
+      ctx.quadraticCurveTo(cardX, cardY, cardX + radius, cardY);
+      ctx.closePath();
     };
 
-    // 施設名（長い名前は幅に合わせて自動縮小）
+    // ソフトドロップシャドウ＋温かみのあるアイボリー・クリームグラデーション＋濃アンバー太枠
+    ctx.save();
+    ctx.shadowColor = 'rgba(32, 18, 6, 0.36)';
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 5;
+    const bgGrad = ctx.createLinearGradient(0, cardY, 0, cardBottom);
+    bgGrad.addColorStop(0, '#fffdf6');
+    bgGrad.addColorStop(1, '#fff3dc');
+    ctx.fillStyle = bgGrad;
+    traceSpeechBubble();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = '#b86b24';
+    ctx.lineWidth = 8;
+    ctx.lineJoin = 'round';
+    traceSpeechBubble();
+    ctx.stroke();
+
+    // 施設名（濃い茶色ボールド＋白ハイライト縁取りで明るくくっきり）
     const title = `🔒 ${pad.config.name}`;
-    let size = 34;
+    let size = 33;
     ctx.font = `900 ${size}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
     const measured = ctx.measureText(title).width;
-    if (measured > w - 60) {
-      size = Math.max(20, Math.floor((size * (w - 60)) / measured));
+    if (measured > cardW - 44) {
+      size = Math.max(20, Math.floor((size * (cardW - 44)) / measured));
       ctx.font = `900 ${size}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
     }
-    drawStrokedText(title, w / 2, 52, '#e2f6ff', 7);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 7;
+    ctx.strokeText(title, w / 2, 48);
+    ctx.fillStyle = '#3b200e';
+    ctx.fillText(title, w / 2, 48);
 
     if (pad.requiredMaterials.length === 0) {
+      // 単一通貨コスト：鮮やかなゴールデンピル＋52pxの太字影付き数値
+      const pillX = 54;
+      const pillY = 82;
+      const pillW = w - 108;
+      const pillH = 104;
+      const goldGrad = ctx.createLinearGradient(0, pillY, 0, pillY + pillH);
+      goldGrad.addColorStop(0, '#ffe169');
+      goldGrad.addColorStop(1, '#f5a623');
+      ctx.fillStyle = goldGrad;
+      ctx.strokeStyle = '#a85a12';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.roundRect(pillX, pillY, pillW, pillH, 30);
+      ctx.fill();
+      ctx.stroke();
+
       const costLabel = `${this.era.currencyIcon} ${pad.remainingCost} ${this.era.currencyUnit}`;
-      let costSize = 54;
+      let costSize = 52;
       ctx.font = `900 ${costSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
       const costMeasured = ctx.measureText(costLabel).width;
-      if (costMeasured > w - 64) {
-        costSize = Math.max(28, Math.floor((costSize * (w - 64)) / costMeasured));
+      if (costMeasured > pillW - 36) {
+        costSize = Math.max(28, Math.floor((costSize * (pillW - 36)) / costMeasured));
         ctx.font = `900 ${costSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
       }
-      drawStrokedText(costLabel, w / 2, 148, '#ffe066', 10);
+      ctx.save();
+      ctx.shadowColor = 'rgba(72, 32, 4, 0.5)';
+      ctx.shadowBlur = 5;
+      ctx.shadowOffsetY = 3;
+      ctx.strokeStyle = '#5a2b08';
+      ctx.lineWidth = 9;
+      ctx.strokeText(costLabel, w / 2, pillY + pillH / 2 + 2);
+      ctx.restore();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(costLabel, w / 2, pillY + pillH / 2 + 2);
       pad.badgeTexture.needsUpdate = true;
       return;
     }
 
-    // ハイブリッド建設パッド：通貨バッジ＋資材バッジを横並びの角丸ピルで表示
+    // ハイブリッド建設パッド：温かなクリーム／達成ミントの角丸ピルを横並び表示
     const pillCount = 1 + pad.requiredMaterials.length;
-    const marginX = 24;
+    const marginX = 28;
     const gap = 14;
     const pillW = (w - marginX * 2 - gap * (pillCount - 1)) / pillCount;
-    const pillY = 90;
+    const pillY = 82;
     const pillH = 114;
 
     const drawPill = (
@@ -1103,41 +1436,44 @@ export class IslandWorld {
     ): void => {
       const px = marginX + index * (pillW + gap);
       const cx = px + pillW / 2;
-      ctx.fillStyle = paid
-        ? 'rgba(46, 160, 67, 0.38)'
-        : isCurrency
-          ? 'rgba(255, 209, 92, 0.18)'
-          : 'rgba(255, 168, 120, 0.2)';
-      ctx.strokeStyle = paid ? '#6ee787' : isCurrency ? '#ffd15c' : '#ffab76';
-      ctx.lineWidth = 4.5;
+      ctx.fillStyle = paid ? '#dcfce7' : isCurrency ? '#fff8df' : '#ffefe4';
+      ctx.strokeStyle = paid ? '#2eb85c' : isCurrency ? '#d98a1c' : '#c85e2a';
+      ctx.lineWidth = 5.5;
       ctx.beginPath();
-      ctx.roundRect(px, pillY, pillW, pillH, 20);
+      ctx.roundRect(px, pillY, pillW, pillH, 22);
       ctx.fill();
       ctx.stroke();
 
       let topSize = 24;
-      ctx.font = `800 ${topSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      ctx.font = `900 ${topSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
       const topMeasured = ctx.measureText(topLabel).width;
-      if (topMeasured > pillW - 22) {
-        topSize = Math.max(15, Math.floor((topSize * (pillW - 22)) / topMeasured));
-        ctx.font = `800 ${topSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      if (topMeasured > pillW - 20) {
+        topSize = Math.max(15, Math.floor((topSize * (pillW - 20)) / topMeasured));
+        ctx.font = `900 ${topSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
       }
-      drawStrokedText(topLabel, cx, pillY + 34, paid ? '#c8ffd4' : '#eef7ff', 6);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 5;
+      ctx.strokeText(topLabel, cx, pillY + 32);
+      ctx.fillStyle = paid ? '#166534' : '#4a2810';
+      ctx.fillText(topLabel, cx, pillY + 32);
 
       let botSize = 38;
       ctx.font = `900 ${botSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
       const botMeasured = ctx.measureText(bottomLabel).width;
-      if (botMeasured > pillW - 22) {
-        botSize = Math.max(20, Math.floor((botSize * (pillW - 22)) / botMeasured));
+      if (botMeasured > pillW - 18) {
+        botSize = Math.max(20, Math.floor((botSize * (pillW - 18)) / botMeasured));
         ctx.font = `900 ${botSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
       }
-      drawStrokedText(
-        bottomLabel,
-        cx,
-        pillY + 80,
-        paid ? '#7dff9b' : isCurrency ? '#ffe066' : '#ffd5b8',
-        8
-      );
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.22)';
+      ctx.shadowBlur = 3;
+      ctx.shadowOffsetY = 2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 7;
+      ctx.strokeText(bottomLabel, cx, pillY + 80);
+      ctx.restore();
+      ctx.fillStyle = paid ? '#15803d' : isCurrency ? '#9a4d00' : '#9c2d10';
+      ctx.fillText(bottomLabel, cx, pillY + 80);
     };
 
     const currencyPaid = pad.remainingCost <= 0;
@@ -1381,23 +1717,60 @@ export class IslandWorld {
       this.ambientFxMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 7. 滝しぶき（waterfall タイルの南端から落下）
+    // 7. 滝しぶき＆滝壺の白泡・波紋（全滝タイルの南端から落下）
     if (this.hasWaterfallTile) {
-      for (let i = 0; i < 22; i++) {
-        const cycle = (elapsedSec * 1.65 + i * 0.13) % 1;
-        const spreadX = ((i % 5) - 2) * 0.15;
-        this.dummy.position.set(
-          this.waterfallOriginX + spreadX,
-          0.02 - cycle * 0.48,
-          this.waterfallEdgeZ + cycle * 0.16
-        );
-        this.dummy.rotation.set(cycle * 3, i, 0);
-        this.dummy.scale.setScalar(cycle > 0.75 ? 1.35 : 0.85);
-        this.dummy.updateMatrix();
-        this.waterfallDropsMesh.setMatrixAt(i, this.dummy.matrix);
+      const origins = this.waterfallOrigins;
+      let dIdx = 0;
+      let fIdx = 0;
+      let rIdx = 0;
+      for (let w = 0; w < origins.length; w++) {
+        const wf = origins[w]!;
+        for (let i = 0; i < 18; i++) {
+          const cycle = (elapsedSec * 1.7 + i * 0.13 + w * 0.31) % 1;
+          const spreadX = ((i % 5) - 2) * 0.15;
+          this.dummy.position.set(
+            wf.x + spreadX,
+            0.02 - cycle * 0.45,
+            wf.edgeZ + cycle * 0.18
+          );
+          this.dummy.rotation.set(cycle * 3, i, 0);
+          this.dummy.scale.setScalar(cycle > 0.75 ? 1.4 : 0.88);
+          this.dummy.updateMatrix();
+          this.waterfallDropsMesh.setMatrixAt(dIdx++, this.dummy.matrix);
+        }
+        // 滝壺の白泡パフ（y = -0.39）
+        for (let f = 0; f < 9; f++) {
+          const angle = (f / 9) * Math.PI + 0.15;
+          const pulse = 0.72 + Math.sin(elapsedSec * 5.2 + f * 1.1 + w) * 0.34;
+          const rad = 0.24 + (f % 3) * 0.14;
+          this.dummy.position.set(
+            wf.x + Math.cos(angle) * rad,
+            -0.39 + Math.abs(Math.sin(elapsedSec * 4.5 + f)) * 0.08,
+            wf.edgeZ + 0.14 + Math.sin(angle) * rad * 0.65
+          );
+          this.dummy.rotation.set(0, 0, 0);
+          this.dummy.scale.set(pulse * 1.1, pulse * 0.72, pulse * 1.1);
+          this.dummy.updateMatrix();
+          this.waterfallFoamMesh.setMatrixAt(fIdx++, this.dummy.matrix);
+        }
+        // 滝壺の拡散波紋リング（y = -0.41）
+        for (let r = 0; r < 2; r++) {
+          const cyc = (elapsedSec * 0.95 + r * 0.5 + w * 0.27) % 1;
+          const sc = 0.65 + cyc * 1.35;
+          this.dummy.position.set(wf.x, -0.41, wf.edgeZ + 0.2);
+          this.dummy.rotation.set(0, 0, 0);
+          this.dummy.scale.set(sc, 1, sc);
+          this.dummy.updateMatrix();
+          this.waterfallRippleMesh.setMatrixAt(rIdx++, this.dummy.matrix);
+        }
       }
       this.waterfallDropsMesh.instanceMatrix.needsUpdate = true;
+      this.waterfallFoamMesh.instanceMatrix.needsUpdate = true;
+      this.waterfallRippleMesh.instanceMatrix.needsUpdate = true;
     }
+
+    // 7.5. 外周のふわふわ白い雲のゆったりドリフト
+    this.updateClouds(elapsedSec);
 
     // 8. 領地解放バーストパーティクル
     for (let i = 0; i < this.burstPool.length; i++) {
@@ -1422,6 +1795,8 @@ export class IslandWorld {
 
   /** 前時代のアセットを100%破棄してメモリリークをゼロにする */
   public dispose(): void {
+    for (const hs of this.ctx.hybridSprites) hs.dispose();
+    this.ctx.hybridSprites.length = 0;
     for (const g of this.ctx.geometries) g.dispose();
     for (const m of this.ctx.materials) m.dispose();
     for (const t of this.ctx.textures) t.dispose();
@@ -1437,6 +1812,9 @@ export class IslandWorld {
     this.starterBaseInstancedMeshes.length = 0;
     this.ambientFxMesh.dispose();
     this.waterfallDropsMesh.dispose();
+    this.waterfallFoamMesh.dispose();
+    this.waterfallRippleMesh.dispose();
+    this.cloudMesh.dispose();
     this.burstParticlesMesh.dispose();
     this.rootGroup.clear();
   }

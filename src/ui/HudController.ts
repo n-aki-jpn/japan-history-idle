@@ -137,6 +137,8 @@ export class HudController {
   }
 
   public applyEraTheme(era: EraConfig): void {
+    document.getElementById('game-root')?.setAttribute('data-era', era.id);
+
     this.currentCurrencyIcon = era.currencyIcon;
     this.currentCurrencyUnit = era.currencyUnit;
     this.defaultResourceIcon = era.resourceIcon;

@@ -39,10 +39,15 @@ export class EvolutionDramaModal {
   private readonly tappingSection: HTMLElement;
   private readonly tapCardEl: HTMLDivElement;
   private readonly tapTitleEl: HTMLHeadingElement;
+  private readonly tapTitlePrefixEl: HTMLSpanElement;
+  private readonly tapTitleDecisionEl: HTMLSpanElement;
   private readonly tapEraArrowEl: HTMLDivElement;
+  private readonly tapEraOldEl: HTMLSpanElement;
+  private readonly tapEraNewEl: HTMLSpanElement;
   private readonly tapCauseLineEl: HTMLParagraphElement;
   private readonly tapProgressFillEl: HTMLDivElement;
   private readonly tapBtn: HTMLButtonElement;
+  private readonly tapBtnCountEl: HTMLSpanElement;
 
   private readonly summarySection: HTMLElement;
   private readonly summaryEraArrowEl: HTMLDivElement;
@@ -173,9 +178,23 @@ export class EvolutionDramaModal {
 
     this.tapTitleEl = document.createElement('h2');
     this.tapTitleEl.className = 'drama-tap-title';
+    this.tapTitlePrefixEl = document.createElement('span');
+    this.tapTitlePrefixEl.className = 'drama-tap-title-line drama-tap-title-prefix';
+    this.tapTitlePrefixEl.textContent = '時代進化！';
+    this.tapTitleDecisionEl = document.createElement('span');
+    this.tapTitleDecisionEl.className = 'drama-tap-title-line drama-tap-title-decision';
+    this.tapTitleEl.append(this.tapTitlePrefixEl, this.tapTitleDecisionEl);
 
     this.tapEraArrowEl = document.createElement('div');
     this.tapEraArrowEl.className = 'drama-era-transition';
+    this.tapEraOldEl = document.createElement('span');
+    this.tapEraOldEl.className = 'drama-era-transition-name';
+    const tapEraArrowIcon = document.createElement('span');
+    tapEraArrowIcon.className = 'drama-era-transition-arrow';
+    tapEraArrowIcon.textContent = '➔';
+    this.tapEraNewEl = document.createElement('span');
+    this.tapEraNewEl.className = 'drama-era-transition-name';
+    this.tapEraArrowEl.append(this.tapEraOldEl, tapEraArrowIcon, this.tapEraNewEl);
 
     this.tapCauseLineEl = document.createElement('p');
     this.tapCauseLineEl.className = 'drama-one-line-cause';
@@ -190,6 +209,20 @@ export class EvolutionDramaModal {
     this.tapBtn.type = 'button';
     this.tapBtn.id = 'drama-tap-btn';
     this.tapBtn.className = 'drama-tap-btn';
+
+    const tapBtnMain = document.createElement('span');
+    tapBtnMain.className = 'drama-tap-btn-main';
+    tapBtnMain.textContent = '連打で進化！';
+
+    const tapBtnSub = document.createElement('span');
+    tapBtnSub.className = 'drama-tap-btn-sub';
+    tapBtnSub.textContent = '(TAP TO EVOLVE!)';
+
+    this.tapBtnCountEl = document.createElement('span');
+    this.tapBtnCountEl.className = 'drama-tap-btn-count';
+    this.tapBtnCountEl.textContent = '0 / 5';
+
+    this.tapBtn.append(tapBtnMain, tapBtnSub, this.tapBtnCountEl);
 
     this.tapCardEl.append(
       tapEyebrow,
@@ -325,8 +358,10 @@ export class EvolutionDramaModal {
     // Step 2: 連打カットイン
     this.oldCornerBadge.textContent = `${currentEra.currencyIcon} ${currentEra.name}`;
     this.newCornerBadge.textContent = `${nextEra.currencyIcon} ${nextEra.name}`;
-    this.tapTitleEl.textContent = `時代進化！${currentEra.wallEvent.decisionTitle}`;
-    this.tapEraArrowEl.textContent = `${currentEra.shortName} ➔ ${nextEra.shortName}`;
+    this.tapTitlePrefixEl.textContent = '時代進化！';
+    this.tapTitleDecisionEl.textContent = currentEra.wallEvent.decisionTitle;
+    this.tapEraOldEl.textContent = currentEra.shortName;
+    this.tapEraNewEl.textContent = nextEra.shortName;
     this.tapCauseLineEl.textContent = currentEra.wallEvent.causeText;
     this.tapBtn.disabled = false;
     this.updateTapVisuals();
@@ -385,7 +420,8 @@ export class EvolutionDramaModal {
     const progress = Math.min(1, Math.max(0, this.currentTaps / this.requiredTaps));
     const pct = Math.round(progress * 100);
 
-    this.tapBtn.textContent = `👊 連打で進化！（${this.currentTaps}/${this.requiredTaps}）`;
+    this.tapBtnCountEl.textContent = `${this.currentTaps} / ${this.requiredTaps}`;
+    this.tapBtn.setAttribute('aria-label', `連打で進化！（${this.currentTaps}/${this.requiredTaps}）`);
     this.tapProgressFillEl.style.width = `${pct}%`;
 
     // 左上から右下へ斜めに展開する5頂点ポリゴン（0%〜100%を滑らかに補間）

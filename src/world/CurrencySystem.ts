@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { AssetManager, HybridSpriteHandle } from '../core/AssetManager';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
 import type { CurrencyShapeKind, EraConfig, ItemId } from '../types/game';
 import { MultiItemInstancedPool } from './ItemStackRenderer';
@@ -90,8 +91,15 @@ export class CurrencySystem {
   private readonly hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
   private readonly ownedMaterials: THREE.Material[] = [];
+  private readonly hybridSprite: HybridSpriteHandle | null = null;
 
-  constructor(palette: ToonMaterialPalette, era: EraConfig, towerWorldX: number, towerWorldZ: number) {
+  constructor(
+    palette: ToonMaterialPalette,
+    era: EraConfig,
+    towerWorldX: number,
+    towerWorldZ: number,
+    assetManager?: AssetManager
+  ) {
     this.era = era;
     this.spec = shapeSpec(era.currencyShape);
     this.towerCenter.set(towerWorldX, 0.16, towerWorldZ);
@@ -150,6 +158,22 @@ export class CurrencySystem {
     this.group.add(this.flyingSheafMesh, this.flyingBaleMesh, this.flyingItemPool.group);
 
     this.addTowerBales(era.starterBales);
+
+    if (assetManager?.hasAsset(era.id, 'currency_stack')) {
+      this.hybridSprite = assetManager.attachHybridSprite({
+        parent: this.group,
+        fallbackObj: this.towerMesh,
+        era: era.id,
+        id: 'currency_stack',
+        width: 2.1,
+        height: 1.8,
+        shadowRadius: 0.85,
+      });
+      if (this.hybridSprite !== null) {
+        this.hybridSprite.group.position.set(this.towerCenter.x, 0, this.towerCenter.z);
+        this.hybridSprite.setVisible(this.towerCount > 0);
+      }
+    }
   }
 
   public getTowerPosition(): THREE.Vector3 {
@@ -277,6 +301,7 @@ export class CurrencySystem {
       this.redrawTowerBadge(this.towerCount);
     }
     this.towerBadgeSprite.visible = this.towerCount > 0;
+    this.hybridSprite?.setVisible(this.towerCount > 0);
     if (this.towerCount > 0) {
       const topLayer = Math.floor((visibleTower - 1) / 9) + 1;
       this.towerBadgeSprite.position.set(
@@ -382,6 +407,7 @@ export class CurrencySystem {
   }
 
   public dispose(): void {
+    this.hybridSprite?.dispose();
     for (const geo of this.ownedGeometries) geo.dispose();
     this.ownedGeometries.length = 0;
     for (const mat of this.ownedMaterials) mat.dispose();

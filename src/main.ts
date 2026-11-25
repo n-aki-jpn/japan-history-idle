@@ -1,5 +1,6 @@
 import './style.css';
 import * as THREE from 'three';
+import { AssetManager } from './core/AssetManager';
 import { IsoCameraController } from './core/IsoCamera';
 import { JuiceSystem } from './core/JuiceSystem';
 import { SaveSystem, type ExtendedSaveData } from './core/SaveSystem';
@@ -31,7 +32,7 @@ import {
 } from './ui/OffscreenIndicator';
 import { EvolutionDramaModal, type DramaStep } from './ui/EvolutionDramaModal';
 import { Phase4UiController } from './ui/Phase4Modals';
-import type { EraConfig, ItemId } from './types/game';
+import type { EraConfig, EraId, ItemId } from './types/game';
 import {
   AutomationSystem,
   facilityLevelMult,
@@ -119,6 +120,7 @@ interface GameDebugBridge {
     dramaTaps: number;
     memoryGeometries: number;
     memoryTextures: number;
+    loadedSpriteCount: number;
     feverRemainingSec: number;
     feverMultiplier: number;
     vipActive: boolean;
@@ -175,6 +177,7 @@ interface GameDebugBridge {
   resetSave: () => void;
   teleportPlayer: (x: number, z: number) => void;
   purchaseUpgrade: (id: string) => void;
+  testHybridSpriteSwap: (id: string, dataUrl: string) => boolean;
 }
 
 declare global {
@@ -208,6 +211,8 @@ class JapanHistoryAutomationGame {
   private currentEraIndex = 0;
   private highestEraIndex = 0;
   private palette: ToonMaterialPalette;
+  private assetManager: AssetManager;
+  private readonly runtimeTestAssets: { era: EraId; id: string; url: string }[] = [];
   private player: PlayerController;
   private levelUpFx: LevelUpEffectSystem;
   private vipVisitor: VipVisitor;
@@ -279,10 +284,10 @@ class JapanHistoryAutomationGame {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    const hemiLight = new THREE.HemisphereLight(0xfffbe8, 0x3b8ea5, 0.95);
+    const hemiLight = new THREE.HemisphereLight(0xfffef5, 0x62cbf0, 1.12);
     this.scene.add(hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff4d6, 1.35);
+    this.sunLight = new THREE.DirectionalLight(0xfff8e6, 1.38);
     this.sunLight.position.set(12, 22, 10);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
@@ -536,25 +541,39 @@ class JapanHistoryAutomationGame {
     // 初期時代（またはセーブ復元先時代）のワールド構築
     const era = this.getCurrentEra();
     this.palette = new ToonMaterialPalette();
+    this.assetManager = new AssetManager();
     this.scene.background = new THREE.Color(era.skyColor);
 
-    this.player = new PlayerController(this.palette, era);
+    this.player = new PlayerController(this.palette, era, this.assetManager);
     this.player.setUpgradeLevels(this.carryLevel, this.speedLevel, this.gatherPowerLevel);
     this.levelUpFx = new LevelUpEffectSystem();
     const initialVipCoords = this.getVipSpawnCoords(era);
-    this.vipVisitor = new VipVisitor(this.palette, initialVipCoords.x, initialVipCoords.z);
-    this.world = new IslandWorld(era, this.palette);
-    this.jomonSystem = new JomonWildernessSystem(era, this.palette);
-    this.era234System = new Era234FieldSystem(era, this.palette);
+    this.vipVisitor = new VipVisitor(
+      this.palette,
+      initialVipCoords.x,
+      initialVipCoords.z,
+      era.id,
+      this.assetManager
+    );
+    this.world = new IslandWorld(era, this.palette, this.assetManager);
+    this.jomonSystem = new JomonWildernessSystem(era, this.palette, this.assetManager);
+    this.era234System = new Era234FieldSystem(era, this.palette, this.assetManager);
     const towerCoords = this.getCurrencyTowerCoords(era);
-    this.currencySystem = new CurrencySystem(this.palette, era, towerCoords.x, towerCoords.z);
+    this.currencySystem = new CurrencySystem(
+      this.palette,
+      era,
+      towerCoords.x,
+      towerCoords.z,
+      this.assetManager
+    );
     this.automation = new AutomationSystem(
       era,
       this.palette,
       this.world,
       this.currencySystem,
       this.jomonSystem,
-      this.era234System
+      this.era234System,
+      this.assetManager
     );
     this.automation.setStaffUpgradeLevel(this.staffAbilityLevel);
     this.wallSystem = new WallBottleneckSystem(era, this.palette);
@@ -704,6 +723,7 @@ class JapanHistoryAutomationGame {
     this.vipVisitor.dispose();
     this.levelUpFx.dispose();
     this.player.dispose();
+    this.assetManager.dispose();
     this.palette.dispose();
 
     // 新時代構築（キャラ＆スタッフのコア強化レベルは時代を超えて永続引継）
@@ -722,28 +742,45 @@ class JapanHistoryAutomationGame {
     this.stationInFlightSecondary.clear();
 
     this.palette = new ToonMaterialPalette();
+    this.assetManager = new AssetManager();
+    for (const entry of this.runtimeTestAssets) {
+      this.assetManager.registerRuntimeAsset(entry.era, entry.id, entry.url);
+    }
     this.scene.background = new THREE.Color(targetEra.skyColor);
 
-    this.player = new PlayerController(this.palette, targetEra);
+    this.player = new PlayerController(this.palette, targetEra, this.assetManager);
     this.player.setUpgradeLevels(this.carryLevel, this.speedLevel, this.gatherPowerLevel);
     const spawnCoords = this.getEraSpawnCoords(targetEra);
     this.player.setPosition(spawnCoords.x, spawnCoords.z);
     this.isoCamera.snapTo(spawnCoords.x, spawnCoords.z);
     this.levelUpFx = new LevelUpEffectSystem();
     const vipCoords = this.getVipSpawnCoords(targetEra);
-    this.vipVisitor = new VipVisitor(this.palette, vipCoords.x, vipCoords.z);
-    this.world = new IslandWorld(targetEra, this.palette);
-    this.jomonSystem = new JomonWildernessSystem(targetEra, this.palette);
-    this.era234System = new Era234FieldSystem(targetEra, this.palette);
+    this.vipVisitor = new VipVisitor(
+      this.palette,
+      vipCoords.x,
+      vipCoords.z,
+      targetEra.id,
+      this.assetManager
+    );
+    this.world = new IslandWorld(targetEra, this.palette, this.assetManager);
+    this.jomonSystem = new JomonWildernessSystem(targetEra, this.palette, this.assetManager);
+    this.era234System = new Era234FieldSystem(targetEra, this.palette, this.assetManager);
     const towerCoords = this.getCurrencyTowerCoords(targetEra);
-    this.currencySystem = new CurrencySystem(this.palette, targetEra, towerCoords.x, towerCoords.z);
+    this.currencySystem = new CurrencySystem(
+      this.palette,
+      targetEra,
+      towerCoords.x,
+      towerCoords.z,
+      this.assetManager
+    );
     this.automation = new AutomationSystem(
       targetEra,
       this.palette,
       this.world,
       this.currencySystem,
       this.jomonSystem,
-      this.era234System
+      this.era234System,
+      this.assetManager
     );
     this.automation.setStaffUpgradeLevel(this.staffAbilityLevel);
     this.wallSystem = new WallBottleneckSystem(targetEra, this.palette);
@@ -2664,6 +2701,7 @@ class JapanHistoryAutomationGame {
           dramaTaps: this.dramaModal.getCurrentTaps(),
           memoryGeometries: this.renderer.info.memory.geometries,
           memoryTextures: this.renderer.info.memory.textures,
+          loadedSpriteCount: this.assetManager.getLoadedCount(),
           feverRemainingSec: Number(this.feverRemainingSec.toFixed(2)),
           feverMultiplier: this.feverRemainingSec > 0 ? 3.0 : 1.0,
           vipActive: this.vipVisitor.isActive(),
@@ -2787,7 +2825,143 @@ class JapanHistoryAutomationGame {
       purchaseUpgrade: (id: string) => {
         this.handlePurchaseUpgrade(id);
       },
+      testHybridSpriteSwap: (id: string, dataUrl: string) => {
+        return this.testHybridSpriteSwap(id, dataUrl);
+      },
     };
+  }
+
+  /**
+   * 検証・動的差し替え用：指定IDへランタイムPNG(dataUrl)を登録し、
+   * 現在の進行状態を保持したままワールドのハイブリッドスプライトを再アタッチする。
+   */
+  private testHybridSpriteSwap(id: string, dataUrl: string): boolean {
+    const era = this.getCurrentEra();
+    const existingIdx = this.runtimeTestAssets.findIndex((a) => a.era === era.id && a.id === id);
+    if (existingIdx >= 0) {
+      this.runtimeTestAssets[existingIdx] = { era: era.id, id, url: dataUrl };
+    } else {
+      this.runtimeTestAssets.push({ era: era.id, id, url: dataUrl });
+    }
+
+    const padStates = this.world.exportPadStates();
+    const stationStates = {
+      ...this.jomonSystem.exportStationStates(),
+      ...this.era234System.exportStationStates(),
+    };
+    const carriedItems = this.player.getCarriedItemsSnapshot();
+    const px = this.player.position.x;
+    const pz = this.player.position.z;
+    const towerBales = this.currencySystem.getTowerCount();
+    const vipWasActive = this.vipVisitor.isActive();
+
+    this.scene.remove(
+      this.player.group,
+      this.player.cargoGroup,
+      this.player.dustGroup,
+      this.levelUpFx.group,
+      this.vipVisitor.group,
+      this.world.rootGroup,
+      this.jomonSystem.group,
+      this.era234System.group,
+      this.currencySystem.group,
+      this.automation.group,
+      this.wallSystem.group
+    );
+    this.wallSystem.dispose();
+    this.automation.dispose();
+    this.era234System.dispose();
+    this.jomonSystem.dispose();
+    this.world.dispose();
+    this.currencySystem.dispose();
+    this.vipVisitor.dispose();
+    this.levelUpFx.dispose();
+    this.player.dispose();
+    this.assetManager.dispose();
+    this.palette.dispose();
+
+    this.palette = new ToonMaterialPalette();
+    this.assetManager = new AssetManager();
+    for (const entry of this.runtimeTestAssets) {
+      this.assetManager.registerRuntimeAsset(entry.era, entry.id, entry.url);
+    }
+
+    this.player = new PlayerController(this.palette, era, this.assetManager);
+    this.player.setUpgradeLevels(this.carryLevel, this.speedLevel, this.gatherPowerLevel);
+    this.player.setPosition(px, pz);
+    if (carriedItems.length > 0) {
+      this.player.restoreCargoItems(carriedItems, era.starterCropValue);
+    }
+    this.levelUpFx = new LevelUpEffectSystem();
+    const vipCoords = this.getVipSpawnCoords(era);
+    this.vipVisitor = new VipVisitor(
+      this.palette,
+      vipCoords.x,
+      vipCoords.z,
+      era.id,
+      this.assetManager
+    );
+    if (vipWasActive) {
+      this.vipVisitor.spawn();
+    }
+    this.world = new IslandWorld(era, this.palette, this.assetManager);
+    this.jomonSystem = new JomonWildernessSystem(era, this.palette, this.assetManager);
+    this.era234System = new Era234FieldSystem(era, this.palette, this.assetManager);
+    const towerCoords = this.getCurrencyTowerCoords(era);
+    this.currencySystem = new CurrencySystem(
+      this.palette,
+      era,
+      towerCoords.x,
+      towerCoords.z,
+      this.assetManager
+    );
+    if (towerBales > 0) {
+      this.currencySystem.addTowerBales(towerBales);
+    }
+    this.automation = new AutomationSystem(
+      era,
+      this.palette,
+      this.world,
+      this.currencySystem,
+      this.jomonSystem,
+      this.era234System,
+      this.assetManager
+    );
+    this.automation.setStaffUpgradeLevel(this.staffAbilityLevel);
+    if (this.feverRemainingSec > 0) {
+      this.automation.setFeverMultiplier(3.0);
+    }
+    this.wallSystem = new WallBottleneckSystem(era, this.palette);
+
+    this.world.restoreSavedState(
+      new Set(padStates.unlockedPlotIds),
+      padStates.plotRemainingCosts,
+      padStates.plotLevels,
+      padStates.plotRemainingMaterials
+    );
+    this.jomonSystem.syncUnlockedPlots(this.world.pads);
+    this.jomonSystem.restoreStationStates(stationStates);
+    this.era234System.restoreStationStates(stationStates);
+    if (this.wallTriggeredInCurrentEra && this.currentEraIndex < ALL_ERAS.length - 1) {
+      this.wallSystem.activateWall();
+    }
+    this.automation.computeBuffs();
+
+    this.scene.add(
+      this.player.group,
+      this.player.cargoGroup,
+      this.player.dustGroup,
+      this.levelUpFx.group,
+      this.vipVisitor.group,
+      this.world.rootGroup,
+      this.jomonSystem.group,
+      this.era234System.group,
+      this.currencySystem.group,
+      this.automation.group,
+      this.wallSystem.group
+    );
+
+    return this.assetManager.hasAsset(era.id, id);
   }
 }
 

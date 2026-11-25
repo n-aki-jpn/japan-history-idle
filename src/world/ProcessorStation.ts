@@ -1,7 +1,8 @@
 import * as THREE from 'three';
+import type { AssetManager, HybridSpriteHandle } from '../core/AssetManager';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
 import { ITEM_DEFS } from '../data/items';
-import type { ItemId } from '../types/game';
+import type { EraId, ItemId } from '../types/game';
 import type { MultiItemInstancedPool } from './ItemStackRenderer';
 
 export type ProcessorVisualKind =
@@ -66,6 +67,9 @@ export class ProcessorStation {
   public readonly config: ProcessorStationConfig;
 
   private readonly palette: ToonMaterialPalette;
+  private readonly eraId?: EraId;
+  private readonly assetManager?: AssetManager;
+  private hybridSprite: HybridSpriteHandle | null = null;
   private readonly outputCols: number;
   private readonly outputRows: number;
   private readonly outputBaseYOffset: number;
@@ -136,9 +140,16 @@ export class ProcessorStation {
   private readonly scratchObj = new THREE.Object3D();
   private readonly hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 
-  constructor(config: ProcessorStationConfig, palette: ToonMaterialPalette) {
+  constructor(
+    config: ProcessorStationConfig,
+    palette: ToonMaterialPalette,
+    eraId?: EraId,
+    assetManager?: AssetManager
+  ) {
     this.config = config;
     this.palette = palette;
+    this.eraId = eraId;
+    this.assetManager = assetManager;
     this.outputCols = Math.max(1, config.outputCols ?? 2);
     this.outputRows = Math.max(1, config.outputRows ?? 2);
     const hasPallet = config.visualKind === 'sawmill' || config.visualKind === 'generic';
@@ -401,43 +412,58 @@ export class ProcessorStation {
     this.group.add(outSprite);
   }
 
-  /** ステーション本体（時代別の軽量ローポリ3D加工機）を構築 */
+  /** ステーション本体（時代別の軽量ローポリ3D加工機＋ハイブリッド2Dイラスト差し替え対応）を構築 */
   private buildCenterpiece(): void {
     const root = new THREE.Group();
     root.position.copy(this.config.stationPos);
     this.group.add(root);
 
+    const fallbackGroup = new THREE.Group();
+    root.add(fallbackGroup);
+
     switch (this.config.visualKind) {
       case 'campfire':
-        this.buildCampfireMesh(root);
+        this.buildCampfireMesh(fallbackGroup);
         break;
       case 'sawmill':
-        this.buildSawmillMesh(root);
+        this.buildSawmillMesh(fallbackGroup);
         break;
       case 'blacksmith':
-        this.buildBlacksmithMesh(root);
+        this.buildBlacksmithMesh(fallbackGroup);
         break;
       case 'kiln':
-        this.buildKilnMesh(root);
+        this.buildKilnMesh(fallbackGroup);
         break;
       case 'silk_factory':
-        this.buildSilkFactoryMesh(root);
+        this.buildSilkFactoryMesh(fallbackGroup);
         break;
       case 'blast_furnace':
-        this.buildBlastFurnaceMesh(root);
+        this.buildBlastFurnaceMesh(fallbackGroup);
         break;
       case 'semicon_fab':
-        this.buildSemiconFabMesh(root);
+        this.buildSemiconFabMesh(fallbackGroup);
         break;
       case 'robot_line':
-        this.buildRobotLineMesh(root);
+        this.buildRobotLineMesh(fallbackGroup);
         break;
       case 'hightech_fab':
-        this.buildHightechFabMesh(root);
+        this.buildHightechFabMesh(fallbackGroup);
         break;
       default:
-        this.buildGenericMesh(root);
+        this.buildGenericMesh(fallbackGroup);
         break;
+    }
+
+    if (this.eraId && this.assetManager) {
+      this.hybridSprite = this.assetManager.attachHybridSprite({
+        parent: root,
+        fallbackObj: fallbackGroup,
+        era: this.eraId,
+        id: `station_${this.config.visualKind}`,
+        width: 2.15,
+        height: 2.15,
+        shadowRadius: 0.78,
+      });
     }
   }
 
@@ -1652,6 +1678,9 @@ export class ProcessorStation {
   }
 
   public dispose(): void {
+    this.hybridSprite?.dispose();
+    this.hybridSprite = null;
+
     for (const im of this.instancedMeshes) {
       im.dispose();
     }

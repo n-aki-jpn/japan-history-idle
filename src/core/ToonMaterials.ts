@@ -9,14 +9,13 @@ export class ToonMaterialPalette {
   private readonly materials = new Map<string, THREE.Material>();
 
   constructor() {
-    // くっきりしつつ柔らかい4階調のトゥーンシェーディング用グラデーションマップ
+    // 明るく温かみのあるパステル調の3階調トゥーンシェーディング用グラデーションマップ（[165, 222, 255]ベース）
     const shades = new Uint8Array([
-      138, 138, 148, 255,
-      188, 188, 196, 255,
-      232, 232, 236, 255,
+      165, 162, 168, 255,
+      222, 220, 224, 255,
       255, 255, 255, 255,
     ]);
-    this.gradientMap = new THREE.DataTexture(shades, 4, 1, THREE.RGBAFormat);
+    this.gradientMap = new THREE.DataTexture(shades, 3, 1, THREE.RGBAFormat);
     this.gradientMap.minFilter = THREE.NearestFilter;
     this.gradientMap.magFilter = THREE.NearestFilter;
     this.gradientMap.generateMipmaps = false;

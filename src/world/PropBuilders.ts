@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { AssetManager, HybridSpriteHandle } from '../core/AssetManager';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
 import { TILE_SIZE } from '../data/eras';
 import type { EraConfig, ManagerConfig, PlotConfig, StarterTileKind } from '../types/game';
@@ -28,6 +29,8 @@ export interface Swinger {
 export interface PropContext {
   palette: ToonMaterialPalette;
   era: EraConfig;
+  assetManager?: AssetManager;
+  hybridSprites: HybridSpriteHandle[];
   geoCache: Map<string, THREE.BufferGeometry>;
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
@@ -152,6 +155,33 @@ function swing(
   ctx.swingers.push({ obj, mode, axis, freq, amp, phase, base });
 }
 
+/** 2DイラストPNGが存在する場合にスプライトへ自動差し替えし、ハンドルを ctx に登録する */
+function attachHybrid(
+  ctx: PropContext,
+  parent: THREE.Object3D,
+  fallbackObj: THREE.Object3D,
+  id: string,
+  width: number,
+  height: number,
+  shadowRadius?: number,
+  yOffset = 0
+): void {
+  if (!ctx.assetManager) return;
+  const handle = ctx.assetManager.attachHybridSprite({
+    parent,
+    fallbackObj,
+    era: ctx.era.id,
+    id,
+    width,
+    height,
+    shadowRadius,
+    yOffset,
+  });
+  if (handle) {
+    ctx.hybridSprites.push(handle);
+  }
+}
+
 /** 文字入りの吹き出しラベル（Canvasテクスチャ）を生成。テクスチャ・マテリアルは ctx に追跡される */
 export function createLabel(ctx: PropContext, text: string, borderColor: string, width = 300): LabelHandle {
   const cw = Math.round(width * 1.35);
@@ -271,8 +301,8 @@ export function createCropFloor(ctx: PropContext, parent: THREE.Object3D): void 
       box(ctx, parent, toon(ctx, 'meiji_floor_trim', 0xd9d0bd), size + 0.08, 0.03, 0.08, 0, 0.04, size / 2, false);
       break;
     case 'reiwa': {
-      box(ctx, parent, toon(ctx, 'reiwa_floor', 0x1c2733), size, 0.04, size, 0, 0.03, 0, false);
-      const edge = glow(ctx, 'reiwa_edge_glow', 0x38e8ff);
+      box(ctx, parent, toon(ctx, 'reiwa_floor', 0xdce8f4), size, 0.04, size, 0, 0.03, 0, false);
+      const edge = glow(ctx, 'reiwa_edge_glow', 0x4ceeff);
       box(ctx, parent, edge, size, 0.03, 0.05, 0, 0.06, size / 2, false);
       box(ctx, parent, edge, size, 0.03, 0.05, 0, 0.06, -size / 2, false);
       break;
@@ -348,7 +378,7 @@ export function buildStarterProps(
         box(ctx, g, road, TILE_SIZE, 0.03, 0.88, 0, 0.02, 0, false);
         box(ctx, g, road, 0.88, 0.03, TILE_SIZE, 0, 0.021, 0, false);
       } else if (id === 'reiwa') {
-        const trim = toon(ctx, 'reiwa_plaza_trim', 0x32465e);
+        const trim = toon(ctx, 'reiwa_plaza_trim', 0xd6e6f5);
         box(ctx, g, trim, TILE_SIZE * 0.92, 0.012, TILE_SIZE * 0.92, 0, 0.022, 0, false);
       }
       break;
@@ -358,41 +388,43 @@ export function buildStarterProps(
       break;
     case 'granary': {
       box(ctx, g, road, 1.2, 0.03, 0.9, -0.7, 0.02, 0.15, false);
-      let hub: THREE.Group;
+      const hub = new THREE.Group();
+      const hubFallback = new THREE.Group();
+      hub.add(hubFallback);
       if (id === 'jomon') {
-        hub = raisedGranary(ctx, 1.0);
+        hubFallback.add(raisedGranary(ctx, 1.0));
       } else if (id === 'edo') {
-        hub = new THREE.Group();
         const dark = toon(ctx, 'kura_dark', 0x2b2f38);
         const white = toon(ctx, 'kura_white', 0xf4f1e8);
         const tile = toon(ctx, 'kura_tile', 0x3a3f4a);
-        box(ctx, hub, dark, 1.24, 0.3, 0.98, 0, 0.15, 0);
-        box(ctx, hub, white, 1.2, 0.8, 0.95, 0, 0.7, 0);
-        const roof = cone(ctx, hub, tile, 1.0, 0.55, 4, 0, 1.37, 0, Math.PI / 4);
+        box(ctx, hubFallback, dark, 1.24, 0.3, 0.98, 0, 0.15, 0);
+        box(ctx, hubFallback, white, 1.2, 0.8, 0.95, 0, 0.7, 0);
+        const roof = cone(ctx, hubFallback, tile, 1.0, 0.55, 4, 0, 1.37, 0, Math.PI / 4);
         roof.scale.set(1.25, 1, 1.0);
-        box(ctx, hub, toon(ctx, 'kura_door', 0x7a4a2a), 0.34, 0.5, 0.05, 0, 0.55, 0.49, false);
-        sph(ctx, hub, toon(ctx, 'kura_gold', 0xf2c230), 0.08, 0, 1.7, 0, false);
+        box(ctx, hubFallback, toon(ctx, 'kura_door', 0x7a4a2a), 0.34, 0.5, 0.05, 0, 0.55, 0.49, false);
+        sph(ctx, hubFallback, toon(ctx, 'kura_gold', 0xf2c230), 0.08, 0, 1.7, 0, false);
       } else if (id === 'meiji') {
-        hub = new THREE.Group();
         const stone = toon(ctx, 'bank_stone', 0xe2d6bd);
         const pillar = toon(ctx, 'bank_pillar', 0xfafafa);
         const copper = toon(ctx, 'bank_copper', 0x4fa88a);
-        box(ctx, hub, stone, 1.4, 0.12, 1.1, 0, 0.06, 0.05);
-        box(ctx, hub, stone, 1.3, 0.72, 0.98, 0, 0.5, -0.05);
-        for (const px of [-0.5, -0.17, 0.17, 0.5]) cyl(ctx, hub, pillar, 0.07, 0.07, 0.72, px, 0.5, 0.52, 10);
-        cone(ctx, hub, stone, 0.86, 0.32, 3, 0, 1.02, 0.35, Math.PI / 2 + 0.0).scale.set(1.0, 1.0, 0.4);
-        const dome = sph(ctx, hub, copper, 0.4, 0, 1.25, -0.1);
+        box(ctx, hubFallback, stone, 1.4, 0.12, 1.1, 0, 0.06, 0.05);
+        box(ctx, hubFallback, stone, 1.3, 0.72, 0.98, 0, 0.5, -0.05);
+        for (const px of [-0.5, -0.17, 0.17, 0.5]) cyl(ctx, hubFallback, pillar, 0.07, 0.07, 0.72, px, 0.5, 0.52, 10);
+        cone(ctx, hubFallback, stone, 0.86, 0.32, 3, 0, 1.02, 0.35, Math.PI / 2 + 0.0).scale.set(1.0, 1.0, 0.4);
+        const dome = sph(ctx, hubFallback, copper, 0.4, 0, 1.25, -0.1);
         dome.scale.set(0.4, 0.34, 0.4);
-        cyl(ctx, hub, toon(ctx, 'bank_gold', 0xc9a227), 0.03, 0.03, 0.3, 0, 1.55, -0.1, 6, false);
+        cyl(ctx, hubFallback, toon(ctx, 'bank_gold', 0xc9a227), 0.03, 0.03, 0.3, 0, 1.55, -0.1, 6, false);
       } else {
-        hub = new THREE.Group();
         const glass = toon(ctx, 'hub_glass', 0x9fe8ff, 0x1a6c8c, 0.35);
-        box(ctx, hub, toon(ctx, 'hub_base', 0x1c2733), 1.3, 0.1, 1.1, 0, 0.05, 0);
-        box(ctx, hub, glass, 0.9, 1.9, 0.8, 0, 1.0, 0);
-        const ring = torus(ctx, hub, glow(ctx, 'hub_ring', 0x38e8ff), 0.62, 0.035, 0, 1.3, 0);
+        box(ctx, hubFallback, toon(ctx, 'hub_base', 0xd8e4f2), 1.3, 0.1, 1.1, 0, 0.05, 0);
+        box(ctx, hubFallback, glass, 0.9, 1.9, 0.8, 0, 1.0, 0);
+        const ring = torus(ctx, hubFallback, glow(ctx, 'hub_ring', 0x4ceeff), 0.62, 0.035, 0, 1.3, 0);
         spin(ctx, ring, 'y', 1.4);
-        sph(ctx, hub, glow(ctx, 'hub_top', 0x38e8ff), 0.1, 0, 2.05, 0, false);
+        sph(ctx, hubFallback, glow(ctx, 'hub_top', 0x4ceeff), 0.1, 0, 2.05, 0, false);
       }
+      const hubSpriteId =
+        id === 'jomon' ? 'trading_post' : id === 'edo' ? 'edo_sushi' : id === 'meiji' ? 'meiji_bank' : 'reiwa_vending';
+      attachHybrid(ctx, hub, hubFallback, hubSpriteId, 2.25, 2.25, 0.85);
       hub.position.set(0.32, 0, -0.24);
       g.add(hub);
       result.hub = hub;
@@ -425,8 +457,10 @@ export function buildStarterProps(
       break;
     }
     case 'sakura': {
+      const sakuraFallback = new THREE.Group();
+      g.add(sakuraFallback);
       if (id === 'jomon') {
-        const trunk = cyl(ctx, g, toon(ctx, 'sakura_trunk', 0x6b4433), 0.14, 0.24, 1.05, 0, 0.5, -0.1, 9);
+        const trunk = cyl(ctx, sakuraFallback, toon(ctx, 'sakura_trunk', 0x6b4433), 0.14, 0.24, 1.05, 0, 0.5, -0.1, 9);
         trunk.rotation.z = 0.08;
         const blossom = toon(ctx, 'sakura_blossom', 0xff9ec4, 0x5c1632, 0.12);
         const puffs: [number, number, number, number][] = [
@@ -436,29 +470,30 @@ export function buildStarterProps(
           const p = new THREE.Mesh(geo(ctx, `dode_${r}`, () => new THREE.DodecahedronGeometry(r, 1)), blossom);
           p.position.set(px, py, pz);
           p.castShadow = true;
-          g.add(p);
+          sakuraFallback.add(p);
         }
       } else if (id === 'edo') {
-        simpleTree(ctx, g, 0, -0.1, 0x6b4433, 0x2f6b3a, 1.15);
-        stoneLantern(ctx, g, 0.85, 0.65);
+        simpleTree(ctx, sakuraFallback, 0, -0.1, 0x6b4433, 0x2f6b3a, 1.15);
+        stoneLantern(ctx, sakuraFallback, 0.85, 0.65);
       } else if (id === 'meiji') {
-        const brick = toon(ctx, 'clock_brick', 0xa84a3a);
-        box(ctx, g, brick, 0.7, 0.2, 0.7, 0, 0.1, 0);
-        box(ctx, g, brick, 0.52, 1.5, 0.52, 0, 0.95, 0);
-        cone(ctx, g, toon(ctx, 'clock_roof', 0x34495e), 0.5, 0.5, 4, 0, 2.0, 0, Math.PI / 4);
-        const face = cyl(ctx, g, glow(ctx, 'clock_face', 0xffffff), 0.2, 0.2, 0.04, 0, 1.55, 0.27, 16, false);
+        const brick = toon(ctx, 'clock_brick', 0xb85846);
+        box(ctx, sakuraFallback, brick, 0.7, 0.2, 0.7, 0, 0.1, 0);
+        box(ctx, sakuraFallback, brick, 0.52, 1.5, 0.52, 0, 0.95, 0);
+        cone(ctx, sakuraFallback, toon(ctx, 'clock_roof', 0x3b5268), 0.5, 0.5, 4, 0, 2.0, 0, Math.PI / 4);
+        const face = cyl(ctx, sakuraFallback, glow(ctx, 'clock_face', 0xffffff), 0.2, 0.2, 0.04, 0, 1.55, 0.27, 16, false);
         face.rotation.x = Math.PI / 2;
-        const hand = box(ctx, g, toon(ctx, 'clock_hand', 0x222222), 0.03, 0.15, 0.02, 0, 1.58, 0.3, false);
+        const hand = box(ctx, sakuraFallback, toon(ctx, 'clock_hand', 0x222222), 0.03, 0.15, 0.02, 0, 1.58, 0.3, false);
         spin(ctx, hand, 'z', -0.3);
       } else {
-        cyl(ctx, g, glow(ctx, 'holo_trunk', 0x38e8ff, 0.8), 0.05, 0.09, 1.2, 0, 0.6, 0, 8, false);
-        const pink = toon(ctx, 'holo_leaf', 0xff5cd2, 0xff5cd2, 0.8);
-        sph(ctx, g, pink, 0.5, 0, 1.45, 0);
-        sph(ctx, g, pink, 0.32, 0.4, 1.15, 0.1);
-        sph(ctx, g, pink, 0.3, -0.38, 1.2, -0.1);
-        const ring = torus(ctx, g, glow(ctx, 'holo_ring', 0x7ff3ff, 0.8), 0.75, 0.025, 0, 1.45, 0);
+        cyl(ctx, sakuraFallback, toon(ctx, 'holo_trunk', 0x8a5b44), 0.09, 0.15, 1.1, 0, 0.55, 0, 8, true);
+        const pink = toon(ctx, 'holo_leaf', 0xff9ad5, 0xff5cd2, 0.35);
+        sph(ctx, sakuraFallback, pink, 0.55, 0, 1.45, 0);
+        sph(ctx, sakuraFallback, pink, 0.36, 0.42, 1.18, 0.1);
+        sph(ctx, sakuraFallback, pink, 0.34, -0.4, 1.22, -0.1);
+        const ring = torus(ctx, sakuraFallback, glow(ctx, 'holo_ring', 0x6ef2ff, 0.85), 0.75, 0.025, 0, 1.45, 0);
         spin(ctx, ring, 'y', 1.1);
       }
+      attachHybrid(ctx, g, sakuraFallback, 'sakura', 2.2, 2.4, 0.74);
       break;
     }
     case 'waterfall': {
@@ -634,6 +669,8 @@ export function buildStarterProps(
       // 時代ごとに100%異なる外観の強化施設（縄文:強化テント / 江戸:強化道場 / 明治:技師強化所 / 令和:テック強化ラボ）
       let labelText = '⬆️ 強化テント';
       let labelBorder = '#7ff3ff';
+      const tentFallback = new THREE.Group();
+      g.add(tentFallback);
 
       if (id === 'jomon') {
         const woodMat = toon(ctx, 'upgrade_tent_wood', 0x7b4f2c);
@@ -643,24 +680,24 @@ export function buildStarterProps(
         const ironMat = toon(ctx, 'upgrade_tent_iron', 0x3b424d);
         const flagMat = toon(ctx, 'upgrade_tent_flag', 0xd9383a);
 
-        box(ctx, g, toon(ctx, 'upgrade_tent_mat', 0xc9a36b), 1.65, 0.03, 1.45, 0, 0.02, -0.05, false);
+        box(ctx, tentFallback, toon(ctx, 'upgrade_tent_mat', 0xc9a36b), 1.65, 0.03, 1.45, 0, 0.02, -0.05, false);
         for (const [px, pz] of [[-0.58, -0.52], [0.58, -0.52], [-0.58, 0.22], [0.58, 0.22]] as [number, number][]) {
-          cyl(ctx, g, woodMat, 0.045, 0.055, 0.96, px, 0.48, pz, 7);
+          cyl(ctx, tentFallback, woodMat, 0.045, 0.055, 0.96, px, 0.48, pz, 7);
         }
-        const leftSlope = box(ctx, g, canvasWarmMat, 0.86, 0.06, 1.04, -0.34, 1.12, -0.15);
+        const leftSlope = box(ctx, tentFallback, canvasWarmMat, 0.86, 0.06, 1.04, -0.34, 1.12, -0.15);
         leftSlope.rotation.z = 0.58;
-        const rightSlope = box(ctx, g, canvasWarmMat, 0.86, 0.06, 1.04, 0.34, 1.12, -0.15);
+        const rightSlope = box(ctx, tentFallback, canvasWarmMat, 0.86, 0.06, 1.04, 0.34, 1.12, -0.15);
         rightSlope.rotation.z = -0.58;
-        const ridge = cyl(ctx, g, darkWoodMat, 0.04, 0.04, 1.12, 0, 1.36, -0.15, 7);
+        const ridge = cyl(ctx, tentFallback, darkWoodMat, 0.04, 0.04, 1.12, 0, 1.36, -0.15, 7);
         ridge.rotation.x = Math.PI / 2;
-        box(ctx, g, canvasStripeMat, 1.24, 0.14, 0.04, 0, 0.9, 0.35, false);
-        cyl(ctx, g, darkWoodMat, 0.03, 0.035, 1.62, 0.72, 0.81, 0.25, 6);
-        const banner = box(ctx, g, flagMat, 0.38, 0.26, 0.03, 0.91, 1.44, 0.25, false);
+        box(ctx, tentFallback, canvasStripeMat, 1.24, 0.14, 0.04, 0, 0.9, 0.35, false);
+        cyl(ctx, tentFallback, darkWoodMat, 0.03, 0.035, 1.62, 0.72, 0.81, 0.25, 6);
+        const banner = box(ctx, tentFallback, flagMat, 0.38, 0.26, 0.03, 0.91, 1.44, 0.25, false);
         swing(ctx, banner, 'rot', 'y', 2.2, 0.22);
-        box(ctx, g, woodMat, 0.62, 0.32, 0.38, -0.18, 0.17, -0.06);
-        box(ctx, g, ironMat, 0.28, 0.16, 0.18, -0.18, 0.41, -0.06);
-        box(ctx, g, ironMat, 0.38, 0.09, 0.14, -0.18, 0.51, -0.06);
-        box(ctx, g, darkWoodMat, 0.16, 0.24, 0.24, 0.32, 0.13, -0.12);
+        box(ctx, tentFallback, woodMat, 0.62, 0.32, 0.38, -0.18, 0.17, -0.06);
+        box(ctx, tentFallback, ironMat, 0.28, 0.16, 0.18, -0.18, 0.41, -0.06);
+        box(ctx, tentFallback, ironMat, 0.38, 0.09, 0.14, -0.18, 0.51, -0.06);
+        box(ctx, tentFallback, darkWoodMat, 0.16, 0.24, 0.24, 0.32, 0.13, -0.12);
       } else if (id === 'edo') {
         labelText = '⬆️ 強化道場';
         labelBorder = '#ffd54f';
@@ -670,52 +707,53 @@ export function buildStarterProps(
         const noren = toon(ctx, 'edo_dojo_noren', 0xc9302c);
         const gold = toon(ctx, 'edo_dojo_gold', 0xf2c230, 0x705100, 0.25);
 
-        box(ctx, g, toon(ctx, 'edo_dojo_stone', 0x9aa0a6), 1.68, 0.12, 1.38, 0, 0.06, -0.12, false);
-        box(ctx, g, plaster, 1.32, 0.76, 0.94, 0, 0.5, -0.2);
+        box(ctx, tentFallback, toon(ctx, 'edo_dojo_stone', 0x9aa0a6), 1.68, 0.12, 1.38, 0, 0.06, -0.12, false);
+        box(ctx, tentFallback, plaster, 1.32, 0.76, 0.94, 0, 0.5, -0.2);
         for (const px of [-0.66, 0.66]) {
-          box(ctx, g, timber, 0.09, 0.8, 0.98, px, 0.5, -0.2, false);
+          box(ctx, tentFallback, timber, 0.09, 0.8, 0.98, px, 0.5, -0.2, false);
         }
-        const roof = cone(ctx, g, kawara, 1.16, 0.54, 4, 0, 1.15, -0.2, Math.PI / 4);
+        const roof = cone(ctx, tentFallback, kawara, 1.16, 0.54, 4, 0, 1.15, -0.2, Math.PI / 4);
         roof.scale.set(1.24, 1, 0.92);
-        box(ctx, g, gold, 0.24, 0.14, 0.06, 0, 0.94, 0.28, false);
-        const curtain = box(ctx, g, noren, 0.62, 0.32, 0.04, 0, 0.62, 0.3, false);
+        box(ctx, tentFallback, gold, 0.24, 0.14, 0.06, 0, 0.94, 0.28, false);
+        const curtain = box(ctx, tentFallback, noren, 0.62, 0.32, 0.04, 0, 0.62, 0.3, false);
         swing(ctx, curtain, 'rot', 'x', 1.8, 0.08);
-        stoneLantern(ctx, g, 0.84, 0.28);
+        stoneLantern(ctx, tentFallback, 0.84, 0.28);
       } else if (id === 'meiji') {
         labelText = '⬆️ 技師強化所';
         labelBorder = '#ffab76';
-        const brick = toon(ctx, 'meiji_acad_brick', 0xb04838);
+        const brick = toon(ctx, 'meiji_acad_brick', 0xb85040);
         const trim = toon(ctx, 'meiji_acad_trim', 0xf2ead6);
         const slate = toon(ctx, 'meiji_acad_slate', 0x394452);
         const brass = toon(ctx, 'meiji_acad_brass', 0xe0b548, 0x6b4a00, 0.25);
         const winGlow = glow(ctx, 'meiji_acad_win', 0xffe49c);
 
-        box(ctx, g, trim, 1.64, 0.12, 1.32, 0, 0.06, -0.14, false);
-        box(ctx, g, brick, 1.4, 0.88, 0.98, 0, 0.56, -0.18);
-        box(ctx, g, trim, 1.46, 0.09, 1.04, 0, 1.0, -0.18, false);
-        const roof = cone(ctx, g, slate, 1.1, 0.48, 4, 0, 1.28, -0.18, Math.PI / 4);
+        box(ctx, tentFallback, trim, 1.64, 0.12, 1.32, 0, 0.06, -0.14, false);
+        box(ctx, tentFallback, brick, 1.4, 0.88, 0.98, 0, 0.56, -0.18);
+        box(ctx, tentFallback, trim, 1.46, 0.09, 1.04, 0, 1.0, -0.18, false);
+        const roof = cone(ctx, tentFallback, slate, 1.1, 0.48, 4, 0, 1.28, -0.18, Math.PI / 4);
         roof.scale.set(1.26, 1, 0.94);
         for (const wx of [-0.4, 0, 0.4]) {
-          box(ctx, g, winGlow, 0.22, 0.32, 0.04, wx, 0.56, 0.32, false);
+          box(ctx, tentFallback, winGlow, 0.22, 0.32, 0.04, wx, 0.56, 0.32, false);
         }
-        const gear = torus(ctx, g, brass, 0.2, 0.05, 0, 1.24, 0.36, false);
+        const gear = torus(ctx, tentFallback, brass, 0.2, 0.05, 0, 1.24, 0.36, false);
         spin(ctx, gear, 'z', 1.5);
       } else {
         labelText = '⬆️ テック強化ラボ';
         labelBorder = '#38e8ff';
-        const dark = toon(ctx, 'reiwa_lab_dark', 0x1b2636);
-        const white = toon(ctx, 'reiwa_lab_white', 0xf2f7ff);
+        const dark = toon(ctx, 'reiwa_lab_dark', 0x5c728a);
+        const white = toon(ctx, 'reiwa_lab_white', 0xf6fbff);
         const glass = toon(ctx, 'reiwa_lab_glass', 0x8ae8ff, 0x1e88a8, 0.45);
-        const cyan = glow(ctx, 'reiwa_lab_cyan', 0x38e8ff);
+        const cyan = glow(ctx, 'reiwa_lab_cyan', 0x4ceeff);
 
-        cyl(ctx, g, dark, 0.82, 0.9, 0.14, 0, 0.07, -0.14, 16, false);
-        cyl(ctx, g, white, 0.64, 0.7, 0.72, 0, 0.5, -0.14, 14);
-        const dome = sph(ctx, g, glass, 0.62, 0, 0.86, -0.14);
+        cyl(ctx, tentFallback, dark, 0.82, 0.9, 0.14, 0, 0.07, -0.14, 16, false);
+        cyl(ctx, tentFallback, white, 0.64, 0.7, 0.72, 0, 0.5, -0.14, 14);
+        const dome = sph(ctx, tentFallback, glass, 0.62, 0, 0.86, -0.14);
         dome.scale.set(0.62, 0.48, 0.62);
-        const holoRing = torus(ctx, g, cyan, 0.78, 0.032, 0, 0.92, -0.14);
+        const holoRing = torus(ctx, tentFallback, cyan, 0.78, 0.032, 0, 0.92, -0.14);
         spin(ctx, holoRing, 'y', 1.8);
-        sph(ctx, g, cyan, 0.14, 0, 1.48, -0.14, false);
+        sph(ctx, tentFallback, cyan, 0.14, 0, 1.48, -0.14, false);
       }
+      attachHybrid(ctx, g, tentFallback, 'upgrade_tent', 2.2, 2.2, 0.8);
 
       // 地面のインタラクト発光リング（全時代共通座標 (0, 0.038, 0.54)）
       const ringGeo = geo(ctx, 'upgrade_tent_ring', () => {
@@ -850,8 +888,8 @@ export function buildStarterProps(
       break;
     }
     case 'reiwa_road': {
-      const neonLine = glow(ctx, 'reiwa_road_neon', 0x2ad4ff, 0.52);
-      box(ctx, g, neonLine, 0.06, 0.014, TILE_SIZE * 0.86, 0, 0.026, 0, false);
+      const neonLine = glow(ctx, 'reiwa_road_neon', 0x4ceeff, 0.72);
+      box(ctx, g, neonLine, 0.08, 0.014, TILE_SIZE * 0.88, 0, 0.026, 0, false);
       break;
     }
   }
@@ -1322,24 +1360,34 @@ function buildTransportStation(ctx: PropContext, g: THREE.Group, plot: PlotConfi
   }
 }
 
-/** 解放済みプロットの施設モデルをタイルグループへ配置 */
+/** 解放済みプロットの施設モデルをタイルグループへ配置（PNGイラストがあれば自動差し替え） */
 export function buildPlotFacility(ctx: PropContext, g: THREE.Group, plot: PlotConfig): void {
+  const fallbackGroup = new THREE.Group();
+  g.add(fallbackGroup);
+
+  let spriteW = 2.25;
+  let spriteH = 2.2;
+  let shadowR = 0.8;
+
   switch (plot.type) {
     case 'generator':
+      spriteW = 2.2;
+      spriteH = 2.0;
+      shadowR = 0.75;
       if (plot.jomonSubKind === 'boar_ground') {
         // 奥山のイノシシ猟場：外周の木柵と狩猟トーテム（中央はイノシシ用に開放）
         const fenceWood = toon(ctx, 'pasture_fence_wood', 0x7b4f2c);
         const railWood = toon(ctx, 'pasture_rail_wood', 0x9b6a3a);
         for (const [fx, fz] of [[-1.1, -1.1], [1.1, -1.1], [-1.1, 1.1], [1.1, 1.1]] as [number, number][]) {
-          cyl(ctx, g, fenceWood, 0.05, 0.06, 0.42, fx, 0.21, fz, 6);
+          cyl(ctx, fallbackGroup, fenceWood, 0.05, 0.06, 0.42, fx, 0.21, fz, 6);
         }
-        box(ctx, g, railWood, 2.2, 0.05, 0.05, 0, 0.3, -1.1, false);
-        box(ctx, g, railWood, 2.2, 0.05, 0.05, 0, 0.3, 1.1, false);
-        box(ctx, g, railWood, 0.05, 0.05, 2.2, -1.1, 0.3, 0, false);
+        box(ctx, fallbackGroup, railWood, 2.2, 0.05, 0.05, 0, 0.3, -1.1, false);
+        box(ctx, fallbackGroup, railWood, 2.2, 0.05, 0.05, 0, 0.3, 1.1, false);
+        box(ctx, fallbackGroup, railWood, 0.05, 0.05, 2.2, -1.1, 0.3, 0, false);
         // 狩猟トーテム（北西隅）
-        cyl(ctx, g, fenceWood, 0.07, 0.09, 1.05, -1.04, 0.52, -1.04, 8);
-        box(ctx, g, toon(ctx, 'totem_crest', 0xe8d5b7), 0.36, 0.14, 0.08, -1.04, 0.88, -1.04);
-        cone(ctx, g, toon(ctx, 'totem_accent', 0xd9383a), 0.09, 0.22, 4, -1.04, 1.12, -1.04);
+        cyl(ctx, fallbackGroup, fenceWood, 0.07, 0.09, 1.05, -1.04, 0.52, -1.04, 8);
+        box(ctx, fallbackGroup, toon(ctx, 'totem_crest', 0xe8d5b7), 0.36, 0.14, 0.08, -1.04, 0.88, -1.04);
+        cone(ctx, fallbackGroup, toon(ctx, 'totem_accent', 0xd9383a), 0.09, 0.22, 4, -1.04, 1.12, -1.04);
       } else if (plot.jomonSubKind === 'cedar_forest') {
         // 巨木杉の伐採林：外周の苔むした大岩とシダ草（中央は巨木杉用に開放）
         const boulderMat = toon(ctx, 'cedar_moss_boulder', 0x718070);
@@ -1353,29 +1401,46 @@ export function buildPlotFacility(ctx: PropContext, g: THREE.Group, plot: PlotCo
           const rock = new THREE.Mesh(geo(ctx, `rock_${r}`, () => new THREE.DodecahedronGeometry(r, 0)), boulderMat);
           rock.position.set(bx, r * 0.55, bz);
           rock.castShadow = true;
-          g.add(rock);
+          fallbackGroup.add(rock);
         }
         for (const [fx, fz] of [[-1.12, 0.2], [1.12, -0.25], [0.25, -1.12]] as [number, number][]) {
-          cone(ctx, g, fernMat, 0.14, 0.24, 6, fx, 0.12, fz);
+          cone(ctx, fallbackGroup, fernMat, 0.14, 0.24, 6, fx, 0.12, fz);
         }
       }
       break;
     case 'landmark':
-      buildLandmark(ctx, g, plot);
+      spriteW = 2.55;
+      spriteH = 2.85;
+      shadowR = 0.92;
+      buildLandmark(ctx, fallbackGroup, plot);
       break;
     case 'worker_hut':
-      buildWorkerHut(ctx, g, plot);
+      spriteW = 2.2;
+      spriteH = 2.15;
+      shadowR = 0.8;
+      buildWorkerHut(ctx, fallbackGroup, plot);
       break;
     case 'automation_machine':
-      buildMachine(ctx, g, plot);
+      spriteW = 2.4;
+      spriteH = 2.3;
+      shadowR = 0.85;
+      buildMachine(ctx, fallbackGroup, plot);
       break;
     case 'transport':
-      buildTransportStation(ctx, g, plot);
+      spriteW = 2.45;
+      spriteH = 2.25;
+      shadowR = 0.86;
+      buildTransportStation(ctx, fallbackGroup, plot);
       break;
     case 'manager':
-      if (plot.manager) buildGreatPerson(ctx, g, plot.manager);
+      spriteW = 2.0;
+      spriteH = 2.25;
+      shadowR = 0.72;
+      if (plot.manager) buildGreatPerson(ctx, fallbackGroup, plot.manager);
       break;
     default:
       break;
   }
+
+  attachHybrid(ctx, g, fallbackGroup, `plot_${plot.id}`, spriteW, spriteH, shadowR);
 }

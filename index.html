@@ -17,7 +17,7 @@
     <title>日本史オートメーション</title>
   </head>
   <body>
-    <div id="game-root">
+    <div id="game-root" data-era="jomon">
       <!-- 2.5D アイソメトリック WebGL キャンバス -->
       <canvas id="game-canvas" aria-label="日本史オートメーション ゲーム画面"></canvas>
 
@@ -105,6 +105,10 @@
           <!-- 半透明の仮想ジョイスティック（非操作時は下部中央ガイド、操作時はタッチ位置に追従） -->
           <div id="joystick-container" class="joystick-idle" aria-hidden="true">
             <div id="joystick-ring">
+              <span class="joystick-arrow joystick-arrow--up" aria-hidden="true"></span>
+              <span class="joystick-arrow joystick-arrow--down" aria-hidden="true"></span>
+              <span class="joystick-arrow joystick-arrow--left" aria-hidden="true"></span>
+              <span class="joystick-arrow joystick-arrow--right" aria-hidden="true"></span>
               <div id="joystick-knob"></div>
             </div>
             <div id="joystick-hint">ドラッグで移動</div>

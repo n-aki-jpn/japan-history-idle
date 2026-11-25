@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import type { AssetManager, HybridSpriteHandle } from '../core/AssetManager';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
+import type { EraId } from '../types/game';
 
 /**
  * フィールドに出現するVIP歴史クイズキャラクター。
@@ -25,11 +27,18 @@ export class VipVisitor {
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
   private readonly ownedMaterials: THREE.Material[] = [];
   private readonly ownedTextures: THREE.Texture[] = [];
+  private readonly hybridSprite: HybridSpriteHandle | null = null;
 
   private active = false;
   private spawnTimer = 0;
 
-  constructor(palette: ToonMaterialPalette, posX = -1.65, posZ = 2.25) {
+  constructor(
+    palette: ToonMaterialPalette,
+    posX = -1.65,
+    posZ = 2.25,
+    eraId?: EraId,
+    assetManager?: AssetManager
+  ) {
     this.posX = posX;
     this.posZ = posZ;
     this.group.position.set(this.posX, 0, this.posZ);
@@ -40,6 +49,17 @@ export class VipVisitor {
     this.group.add(this.bodyPivot);
 
     this.buildCharacter(palette);
+    if (eraId && assetManager) {
+      this.hybridSprite = assetManager.attachHybridSprite({
+        parent: this.group,
+        fallbackObj: this.bodyPivot,
+        era: eraId,
+        id: 'vip',
+        width: 1.6,
+        height: 1.85,
+        shadowRadius: 0.46,
+      });
+    }
     this.buildAuraRing(palette);
     this.bubbleSprite = this.buildSpeechBubble();
     this.group.add(this.bubbleSprite);
@@ -259,6 +279,7 @@ export class VipVisitor {
     this.spawnTimer = 0;
     this.group.visible = true;
     this.bodyPivot.scale.setScalar(0.01);
+    this.hybridSprite?.group.scale.setScalar(0.01);
     this.auraGroup.scale.setScalar(0.01);
     this.bubbleSprite.scale.set(0.01, 0.01, 1);
   }
@@ -332,6 +353,10 @@ export class VipVisitor {
 
     this.bodyPivot.scale.setScalar(springScale);
     this.bodyPivot.position.y = Math.sin(elapsedSec * 3.0) * 0.035;
+    if (this.hybridSprite !== null) {
+      this.hybridSprite.group.scale.setScalar(springScale);
+      this.hybridSprite.group.position.y = Math.sin(elapsedSec * 3.0) * 0.035;
+    }
 
     // 手を振って呼びかける待機モーション
     this.rightArm.rotation.z = -0.35 - Math.sin(elapsedSec * 5.4) * 0.42;
@@ -353,6 +378,7 @@ export class VipVisitor {
 
   /** 自前で生成したジオメトリ・非キャッシュマテリアル・CanvasTexture をすべて解放 */
   public dispose(): void {
+    this.hybridSprite?.dispose();
     for (const g of this.ownedGeometries) {
       g.dispose();
     }

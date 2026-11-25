@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { AssetManager, HybridSpriteHandle } from '../core/AssetManager';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
 import { ITEM_DEFS } from '../data/items';
 import {
@@ -81,11 +82,22 @@ export class PlayerController {
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
   private readonly toolRig: ToolRig;
   private readonly toolAction = new ToolActionController();
+  private readonly hybridSprite: HybridSpriteHandle | null = null;
   private pendingHitKind: ToolActionKind | null = null;
   private toolTargetDist = 1.5;
 
-  constructor(palette: ToonMaterialPalette, era: EraConfig) {
+  constructor(palette: ToonMaterialPalette, era: EraConfig, assetManager?: AssetManager) {
     this.buildChibiCharacter(palette, era);
+    this.hybridSprite =
+      assetManager?.attachHybridSprite({
+        parent: this.group,
+        fallbackObj: this.bodyPivot,
+        era: era.id,
+        id: 'player',
+        width: 1.55,
+        height: 1.75,
+        shadowRadius: 0.44,
+      }) ?? null;
     this.toolRig = createToolRig(palette, (g) => this.geo(g));
     this.rightArm.add(this.toolRig.root);
 
@@ -407,6 +419,11 @@ export class PlayerController {
     }
 
     const actualSpeed = Math.hypot(this.velX, this.velZ);
+    // 2Dハイブリッドスプライトの左右向き反転（画面水平成分でゼロGC更新）
+    if (this.hybridSprite !== null) {
+      const screenDirX = (this.velX - this.velZ) * Math.SQRT1_2;
+      this.hybridSprite.setFacingDirection(screenDirX);
+    }
     const relax = 1 - Math.exp(-12 * dt);
     if (moveMagnitude > 0.05 && actualSpeed > 0.15) {
       if (!(pose.active && pose.desiredFacingAngle !== null && moveMagnitude <= 0.35)) {
@@ -683,6 +700,7 @@ export class PlayerController {
   }
 
   public dispose(): void {
+    this.hybridSprite?.dispose();
     for (const geo of this.ownedGeometries) geo.dispose();
     this.ownedGeometries.length = 0;
     this.dustMesh.dispose();

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import type { AssetManager, HybridSpriteHandle } from '../core/AssetManager';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
-import type { EraConfig } from '../types/game';
+import type { EraConfig, EraId } from '../types/game';
 import { MultiItemInstancedPool } from './ItemStackRenderer';
 import { ProcessorStation } from './ProcessorStation';
 
@@ -35,6 +36,7 @@ export interface BoarUnit {
   origMats: THREE.Material[];
   hpBarGroup: THREE.Group;
   hpFillMesh: THREE.Mesh;
+  hybridSprite: HybridSpriteHandle | null;
 }
 
 export interface ForestTreeUnit {
@@ -62,6 +64,7 @@ export interface ForestTreeUnit {
   popScaleTimer: number;
   hpBarGroup: THREE.Group;
   hpFillMesh: THREE.Mesh;
+  hybridSprite: HybridSpriteHandle | null;
 }
 
 interface WildParticle {
@@ -135,7 +138,10 @@ export class JomonWildernessSystem {
   public readonly frontCustomerPos = new THREE.Vector3(1.15, 0.65, -0.15);
 
   private readonly isJomon: boolean;
+  private readonly eraId: EraId;
   private readonly palette: ToonMaterialPalette;
+  private readonly assetManager?: AssetManager;
+  private readonly hybridSprites: HybridSpriteHandle[] = [];
   private readonly itemPool: MultiItemInstancedPool | null = null;
 
   private regrowMult = 1;
@@ -192,9 +198,11 @@ export class JomonWildernessSystem {
     z: number;
   } = { kind: 'axe_chop', tree: null as unknown as ForestTreeUnit, x: 0, z: 0 };
 
-  constructor(era: EraConfig, palette: ToonMaterialPalette) {
+  constructor(era: EraConfig, palette: ToonMaterialPalette, assetManager?: AssetManager) {
     this.isJomon = era.id === 'jomon';
+    this.eraId = era.id;
     this.palette = palette;
+    this.assetManager = assetManager;
     if (!this.isJomon) {
       return;
     }
@@ -219,7 +227,9 @@ export class JomonWildernessSystem {
         outputLabel: '📤 🍖 受取',
         visualKind: 'campfire',
       },
-      palette
+      palette,
+      era.id,
+      assetManager
     );
     this.group.add(this.campfireStation.group);
 
@@ -241,7 +251,9 @@ export class JomonWildernessSystem {
         outputCols: 3,
         outputRows: 2,
       },
-      palette
+      palette,
+      era.id,
+      assetManager
     );
     this.group.add(this.sawmillStation.group);
 
@@ -516,14 +528,16 @@ export class JomonWildernessSystem {
       extraPlotId: string | null
     ): void => {
       const g = new THREE.Group();
+      const fallbackGroup = new THREE.Group();
+      g.add(fallbackGroup);
       const shadow = new THREE.Mesh(shadowGeo, shadowMat);
       shadow.position.y = 0.02;
-      g.add(shadow);
+      fallbackGroup.add(shadow);
 
       const bodyMeshes: THREE.Mesh[] = [];
       const origMats: THREE.Material[] = [];
       const addPart = (mesh: THREE.Mesh): THREE.Mesh => {
-        g.add(mesh);
+        fallbackGroup.add(mesh);
         bodyMeshes.push(mesh);
         origMats.push(mesh.material as THREE.Material);
         return mesh;
@@ -581,6 +595,18 @@ export class JomonWildernessSystem {
         legs.push(leg);
       }
 
+      const hybridSprite =
+        this.assetManager?.attachHybridSprite({
+          parent: g,
+          fallbackObj: fallbackGroup,
+          era: this.eraId,
+          id: 'boar',
+          width: 1.18,
+          height: 1.0,
+          shadowRadius: 0.34,
+        }) ?? null;
+      if (hybridSprite) this.hybridSprites.push(hybridSprite);
+
       const { hpBarGroup, hpFillMesh } = this.createHpBar(0.74, 'hp_fill_boar', 0xff6b4a);
       hpBarGroup.position.set(0, 0.92, 0);
       g.add(hpBarGroup);
@@ -621,6 +647,7 @@ export class JomonWildernessSystem {
         origMats,
         hpBarGroup,
         hpFillMesh,
+        hybridSprite,
       });
     };
 
@@ -705,10 +732,13 @@ export class JomonWildernessSystem {
       canopyGroup.scale.setScalar(baseScale);
       canopyGroup.visible = unlocked;
 
+      const canopyFallback = new THREE.Group();
+      canopyGroup.add(canopyFallback);
+
       const upperTrunk = new THREE.Mesh(upperTrunkGeo, trunkMat);
       upperTrunk.position.y = 0.2;
       upperTrunk.castShadow = true;
-      canopyGroup.add(upperTrunk);
+      canopyFallback.add(upperTrunk);
 
       const lm = extraPlotId ? giantLeafMat : leafMat1;
       const c1 = new THREE.Mesh(cone1Geo, lm);
@@ -720,7 +750,20 @@ export class JomonWildernessSystem {
       const c3 = new THREE.Mesh(cone3Geo, lm);
       c3.position.y = 1.08;
       c3.castShadow = true;
-      canopyGroup.add(c1, c2, c3);
+      canopyFallback.add(c1, c2, c3);
+
+      const treeSprite =
+        this.assetManager?.attachHybridSprite({
+          parent: canopyGroup,
+          fallbackObj: canopyFallback,
+          era: this.eraId,
+          id: extraPlotId ? 'giant_tree' : 'tree',
+          width: extraPlotId ? 1.85 : 1.5,
+          height: extraPlotId ? 2.2 : 1.85,
+          shadowRadius: extraPlotId ? 0.5 : 0.4,
+          yOffset: -0.28,
+        }) ?? null;
+      if (treeSprite) this.hybridSprites.push(treeSprite);
 
       const { hpBarGroup, hpFillMesh } = this.createHpBar(0.84, 'hp_fill_tree', 0x69f08c);
       hpBarGroup.position.set(x, 1.85, z);
@@ -752,6 +795,7 @@ export class JomonWildernessSystem {
         popScaleTimer: 0,
         hpBarGroup,
         hpFillMesh,
+        hybridSprite: treeSprite,
       });
     };
 
@@ -808,20 +852,23 @@ export class JomonWildernessSystem {
     stall.position.set(TRADING_STALL_POS_X, 0, TRADING_STALL_POS_Z);
     this.group.add(stall);
 
+    const stallFallback = new THREE.Group();
+    stall.add(stallFallback);
+
     const counterTop = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.42, 0.08, 1.18)), woodMat);
     counterTop.position.set(0, 0.5, 0);
     counterTop.castShadow = true;
     counterTop.receiveShadow = true;
-    stall.add(counterTop);
+    stallFallback.add(counterTop);
 
     const counterFront = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.32, 0.46, 1.06)), darkWood);
     counterFront.position.set(0, 0.23, 0);
     counterFront.castShadow = true;
-    stall.add(counterFront);
+    stallFallback.add(counterFront);
 
     const banner = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.04, 0.28, 0.92)), clothMat);
     banner.position.set(0.18, 0.34, 0);
-    stall.add(banner);
+    stallFallback.add(banner);
 
     // 柱と茅葺き庇
     const postGeo = this.trackGeo(new THREE.CylinderGeometry(0.045, 0.055, 1.38, 7));
@@ -829,14 +876,14 @@ export class JomonWildernessSystem {
       const post = new THREE.Mesh(postGeo, darkWood);
       post.position.set(-0.08, 0.69, pz);
       post.castShadow = true;
-      stall.add(post);
+      stallFallback.add(post);
     }
 
     const roof = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.86, 0.14, 1.38)), thatchMat);
     roof.position.set(0, 1.42, 0);
     roof.rotation.z = -0.18;
     roof.castShadow = true;
-    stall.add(roof);
+    stallFallback.add(roof);
 
     // カウンター上の壺
     const pot = new THREE.Mesh(
@@ -844,7 +891,19 @@ export class JomonWildernessSystem {
       this.toon('tp_pot', 0xb65d3a)
     );
     pot.position.set(0, 0.65, -0.34);
-    stall.add(pot);
+    stallFallback.add(pot);
+
+    const stallSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: stall,
+        fallbackObj: stallFallback,
+        era: this.eraId,
+        id: 'trading_post',
+        width: 2.15,
+        height: 2.05,
+        shadowRadius: 0.72,
+      }) ?? null;
+    if (stallSprite) this.hybridSprites.push(stallSprite);
 
     const signSprite = this.createPillLabel('🍖 交換所', '#ffe066', 280);
     signSprite.scale.set(2.06, 0.56, 1);
@@ -937,6 +996,8 @@ export class JomonWildernessSystem {
     const group = new THREE.Group();
     const bodyPivot = new THREE.Group();
     group.add(bodyPivot);
+    const fallbackGroup = new THREE.Group();
+    bodyPivot.add(fallbackGroup);
 
     const shadowGeo = this.trackGeo(new THREE.CircleGeometry(0.28, 14));
     shadowGeo.rotateX(-Math.PI / 2);
@@ -945,7 +1006,7 @@ export class JomonWildernessSystem {
       this.basic('cust_shadow', { color: 0x0b2218, transparent: true, opacity: 0.25, depthWrite: false })
     );
     shadow.position.y = 0.02;
-    group.add(shadow);
+    fallbackGroup.add(shadow);
 
     const color = CUSTOMER_TUNIC_COLORS[tunicIndex % CUSTOMER_TUNIC_COLORS.length] ?? 0xd97b4a;
     const tunicMat = this.toon(`cust_tunic_${tunicIndex}`, color);
@@ -956,33 +1017,45 @@ export class JomonWildernessSystem {
     const body = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.18, 0.25, 0.46, 10)), tunicMat);
     body.position.y = 0.36;
     body.castShadow = true;
-    bodyPivot.add(body);
+    fallbackGroup.add(body);
 
     const head = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.23, 12, 10)), skinMat);
     head.position.y = 0.8;
     head.castShadow = true;
-    bodyPivot.add(head);
+    fallbackGroup.add(head);
 
     const hair = new THREE.Mesh(
       this.trackGeo(new THREE.SphereGeometry(0.245, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56)),
       hairMat
     );
     hair.position.y = 0.82;
-    bodyPivot.add(hair);
+    fallbackGroup.add(hair);
 
     const eyeGeo = this.trackGeo(new THREE.SphereGeometry(0.028, 6, 6));
     for (const ex of [-0.08, 0.08]) {
       const eye = new THREE.Mesh(eyeGeo, eyeMat);
       eye.position.set(ex, 0.79, 0.21);
-      bodyPivot.add(eye);
+      fallbackGroup.add(eye);
     }
 
     const legGeo = this.trackGeo(new THREE.CylinderGeometry(0.06, 0.06, 0.16, 6));
     for (const lx of [-0.09, 0.09]) {
       const leg = new THREE.Mesh(legGeo, skinMat);
       leg.position.set(lx, 0.08, 0);
-      bodyPivot.add(leg);
+      fallbackGroup.add(leg);
     }
+
+    const custSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: bodyPivot,
+        fallbackObj: fallbackGroup,
+        era: this.eraId,
+        id: `customer_${tunicIndex % 3}`,
+        width: 0.95,
+        height: 1.15,
+        shadowRadius: 0.28,
+      }) ?? null;
+    if (custSprite) this.hybridSprites.push(custSprite);
 
     return { group, bodyPivot };
   }
@@ -1703,6 +1776,7 @@ export class JomonWildernessSystem {
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         boar.angle += diff * Math.min(1, dt * 8);
+        boar.hybridSprite?.setFacingDirection((dx - dz) * Math.SQRT1_2);
       }
 
       boar.trotPhase += dt * boar.speed * 11;
@@ -1899,6 +1973,10 @@ export class JomonWildernessSystem {
   }
 
   public dispose(): void {
+    for (const hs of this.hybridSprites) {
+      hs.dispose();
+    }
+    this.hybridSprites.length = 0;
     if (this.campfireStation) {
       this.campfireStation.dispose();
     }

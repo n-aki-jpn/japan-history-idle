@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { AssetManager, HybridSpriteHandle } from '../core/AssetManager';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
 import { TILE_SIZE } from '../data/eras';
 import { ITEM_DEFS } from '../data/items';
@@ -103,6 +104,7 @@ interface WorkerAgent {
   carryItemId: ItemId;
   actionCooldown: number;
   phase: number;
+  hybridSprite: HybridSpriteHandle | null;
 }
 
 interface DroneAgent {
@@ -119,6 +121,7 @@ interface DroneAgent {
   carryItemId: ItemId;
   value: number;
   phase: number;
+  hybridSprite: HybridSpriteHandle | null;
 }
 
 interface Vehicle {
@@ -131,6 +134,7 @@ interface Vehicle {
   flag: boolean;
   angle: number;
   extra: THREE.Object3D[];
+  hybridSprite: HybridSpriteHandle | null;
 }
 
 const MAX_WORKERS = 24;
@@ -160,6 +164,8 @@ export class AutomationSystem {
   private readonly currency: CurrencySystem;
   private jomonWilderness: JomonWildernessSystem | null;
   private era234Field: Era234FieldSystem | null;
+  private readonly assetManager?: AssetManager;
+  private readonly hybridSprites: HybridSpriteHandle[] = [];
 
   private deliveryRemainder = 0;
   private workerCount = 0;
@@ -255,7 +261,8 @@ export class AutomationSystem {
     world: IslandWorld,
     currency: CurrencySystem,
     jomonWilderness: JomonWildernessSystem | null = null,
-    era234Field: Era234FieldSystem | null = null
+    era234Field: Era234FieldSystem | null = null,
+    assetManager?: AssetManager
   ) {
     this.era = era;
     this.palette = palette;
@@ -263,6 +270,7 @@ export class AutomationSystem {
     this.currency = currency;
     this.jomonWilderness = jomonWilderness;
     this.era234Field = era234Field;
+    this.assetManager = assetManager;
     this.facilityAcc = new Float64Array(world.pads.length);
     this.facilityTimer = new Float64Array(world.pads.length);
 
@@ -316,6 +324,7 @@ export class AutomationSystem {
             carryItemId: defaultItem,
             actionCooldown: 0,
             phase: nextId * 0.9,
+            hybridSprite: rig.hybridSprite,
           });
           nextId += 1;
         }
@@ -361,6 +370,7 @@ export class AutomationSystem {
             carryItemId: defaultItem,
             actionCooldown: 0,
             phase: nextId * 0.9,
+            hybridSprite: rig.hybridSprite,
           });
           nextId += 1;
         }
@@ -447,6 +457,7 @@ export class AutomationSystem {
     leftLeg: THREE.Group;
     rightLeg: THREE.Group;
     toolRig: ToolRig;
+    hybridSprite: HybridSpriteHandle | null;
   } {
     const g = new THREE.Group();
     const bodyPivot = new THREE.Group();
@@ -642,11 +653,25 @@ export class AutomationSystem {
       bodyPivot.add(visor, pack);
     }
 
-    return { group: g, bodyPivot, leftArm, rightArm, leftLeg, rightLeg, toolRig };
+    const hybridSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: g,
+        fallbackObj: bodyPivot,
+        era: this.era.id,
+        id: `worker_${role}`,
+        width: 1.0,
+        height: 1.22,
+        shadowRadius: 0.3,
+      }) ?? null;
+    if (hybridSprite) this.hybridSprites.push(hybridSprite);
+
+    return { group: g, bodyPivot, leftArm, rightArm, leftLeg, rightLeg, toolRig, hybridSprite };
   }
 
   private buildDrone(id: number): DroneAgent {
     const g = new THREE.Group();
+    const fallbackGroup = new THREE.Group();
+    g.add(fallbackGroup);
     const pal = this.palette;
     const body = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.42, 0.12, 0.42)), pal.toon('drone_body', 0xf4f8ff));
     body.castShadow = true;
@@ -657,7 +682,7 @@ export class AutomationSystem {
     arm2.rotation.y = -Math.PI / 4;
     const eye = new THREE.Mesh(this.track(new THREE.SphereGeometry(0.06, 8, 8)), pal.basic('drone_eye', { color: 0x38e8ff }));
     eye.position.set(0, 0, 0.22);
-    g.add(body, arm1, arm2, eye);
+    fallbackGroup.add(body, arm1, arm2, eye);
 
     const rotors: THREE.Mesh[] = [];
     const rotorGeo = this.track(new THREE.CylinderGeometry(0.17, 0.17, 0.02, 10));
@@ -666,7 +691,7 @@ export class AutomationSystem {
     for (const [rx, rz] of [[r, r], [-r, r], [r, -r], [-r, -r]] as [number, number][]) {
       const m = new THREE.Mesh(rotorGeo, rotorMat);
       m.position.set(rx, 0.07, rz);
-      g.add(m);
+      fallbackGroup.add(m);
       rotors.push(m);
     }
     const cube = new THREE.Mesh(
@@ -676,6 +701,19 @@ export class AutomationSystem {
     cube.position.y = -0.22;
     cube.visible = false;
     g.add(cube);
+
+    const hybridSprite =
+      this.assetManager?.attachHybridSprite({
+        parent: g,
+        fallbackObj: fallbackGroup,
+        era: this.era.id,
+        id: 'worker_drone',
+        width: 1.15,
+        height: 0.9,
+        shadowRadius: 0,
+        yOffset: -0.32,
+      }) ?? null;
+    if (hybridSprite) this.hybridSprites.push(hybridSprite);
 
     return {
       id: 100 + id,
@@ -691,6 +729,7 @@ export class AutomationSystem {
       carryItemId: 'smart_ev',
       value: 0,
       phase: id * 0.8,
+      hybridSprite,
     };
   }
 
@@ -704,9 +743,15 @@ export class AutomationSystem {
 
       const g = new THREE.Group();
       g.visible = false;
+      const vehicleFallback = new THREE.Group();
+      g.add(vehicleFallback);
       const extra: THREE.Object3D[] = [];
+      let vehSpriteW = 2.6;
+      let vehSpriteH = 2.0;
 
       if (kind === 'canoe') {
+        vehSpriteW = 1.9;
+        vehSpriteH = 1.4;
         const hullGeo = this.track(new THREE.CapsuleGeometry(0.22, 1.1, 4, 10));
         hullGeo.rotateX(Math.PI / 2);
         const hull = new THREE.Mesh(hullGeo, pal.toon('veh_canoe', 0x7c4e29));
@@ -717,8 +762,10 @@ export class AutomationSystem {
         head.position.set(0, 0.62, -0.1);
         const cargo = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.3, 0.2, 0.3)), pal.toon('flying_cargo', this.era.cargoColor));
         cargo.position.set(0, 0.2, 0.35);
-        g.add(hull, man, head, cargo);
+        vehicleFallback.add(hull, man, head, cargo);
       } else if (kind === 'kitamaebune') {
+        vehSpriteW = 3.2;
+        vehSpriteH = 3.0;
         const hull = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.95, 0.42, 2.7)), pal.toon('veh_ship_hull', 0x6b4426));
         hull.position.y = 0.1;
         hull.castShadow = true;
@@ -732,8 +779,10 @@ export class AutomationSystem {
         sail.position.set(0, 1.5, 0.05);
         const flag = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.4, 0.22, 0.02)), pal.toon('veh_flag', 0xc0392b));
         flag.position.set(0.25, 2.55, 0);
-        g.add(hull, bow, mast, sail, flag);
+        vehicleFallback.add(hull, bow, mast, sail, flag);
       } else if (kind === 'steam_locomotive') {
+        vehSpriteW = 3.0;
+        vehSpriteH = 2.2;
         this.buildRailway();
         const engine = new THREE.Group();
         const black = pal.toon('sl_black', 0x22252b);
@@ -757,7 +806,7 @@ export class AutomationSystem {
           }
         }
         engine.add(boiler, chimney, cab);
-        g.add(engine);
+        vehicleFallback.add(engine);
         // 炭水車＋貨車2両
         const carGeo = this.track(new THREE.BoxGeometry(0.7, 0.5, 1.3));
         const carColors = [0x2b2e33, 0x6b4a2a, 0x7a3b2e];
@@ -772,17 +821,19 @@ export class AutomationSystem {
           extra.push(holder);
         }
       } else {
+        vehSpriteW = 4.6;
+        vehSpriteH = 2.0;
         // 新幹線：高架線路＋3両編成（X+ が進行方向、島の北縁に沿って動的配置）
         const vz = this.shinkansenViaductZ;
         const span = this.shinkansenSpan;
         const halfSpan = span * 0.5;
-        const deck = new THREE.Mesh(this.track(new THREE.BoxGeometry(span, 0.3, 1.8)), pal.toon('via_deck', 0xbfc3c9));
+        const deck = new THREE.Mesh(this.track(new THREE.BoxGeometry(span, 0.3, 1.8)), pal.toon('via_deck', 0xdde5ee));
         deck.position.set(0, 2.4, vz);
         deck.castShadow = true;
         deck.receiveShadow = true;
         this.group.add(deck);
         const pillarGeo = this.track(new THREE.CylinderGeometry(0.28, 0.34, 2.9, 8));
-        const pillarMat = pal.toon('via_pillar', 0xa9adb3);
+        const pillarMat = pal.toon('via_pillar', 0xc8d2de);
         const pillars: THREE.Mesh[] = [];
         const stepX = span / 10;
         for (let px = -halfSpan + stepX * 0.5; px <= halfSpan - stepX * 0.4; px += stepX) {
@@ -792,7 +843,7 @@ export class AutomationSystem {
           this.group.add(p);
           pillars.push(p);
         }
-        const railMat = pal.basic('via_rail', { color: 0x38e8ff });
+        const railMat = pal.basic('via_rail', { color: 0x4ceeff });
         const railGeo = this.track(new THREE.BoxGeometry(span, 0.05, 0.05));
         for (const rz of [-0.55, 0.55]) {
           const r = new THREE.Mesh(railGeo, railMat);
@@ -812,18 +863,30 @@ export class AutomationSystem {
           car.castShadow = true;
           const stripe = new THREE.Mesh(stripeGeo, pal.toon('sk_stripe', 0x1e66d0));
           stripe.position.set(-c * 2.75, 0, 0);
-          g.add(car, stripe);
+          vehicleFallback.add(car, stripe);
           if (c === 0) {
             const nose = new THREE.Mesh(noseGeo, pal.toon('sk_white', 0xf4f8ff));
             nose.position.set(1.8, -0.02, 0);
-            g.add(nose);
+            vehicleFallback.add(nose);
           }
         }
       }
 
+      const hybridSprite =
+        this.assetManager?.attachHybridSprite({
+          parent: g,
+          fallbackObj: vehicleFallback,
+          era: this.era.id,
+          id: `vehicle_${kind}`,
+          width: vehSpriteW,
+          height: vehSpriteH,
+          shadowRadius: kind === 'shinkansen' ? 0 : 0.9,
+        }) ?? null;
+      if (hybridSprite) this.hybridSprites.push(hybridSprite);
+
       this.group.add(g);
       this.vehicles.push({
-        kind, padIndex: pi, group: g, clock: pi * 1.3, acc: 0, tickTimer: 0, flag: false, angle: 0, extra,
+        kind, padIndex: pi, group: g, clock: pi * 1.3, acc: 0, tickTimer: 0, flag: false, angle: 0, extra, hybridSprite,
       });
       // 静的な付随物は解放まで非表示
       for (const o of extra) o.visible = false;
@@ -2425,6 +2488,7 @@ export class AutomationSystem {
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       w.angle += diff * Math.min(1, dt * 12);
+      w.hybridSprite?.setFacingDirection((dx - dz) * Math.SQRT1_2);
     }
     return Math.hypot(tx - w.x, tz - w.z);
   }
@@ -2626,6 +2690,7 @@ export class AutomationSystem {
         d.x += (dx / dist) * step;
         d.z += (dz / dist) * step;
         d.group.rotation.y = Math.atan2(dx, dz);
+        d.hybridSprite?.setFacingDirection((dx - dz) * Math.SQRT1_2);
       }
       d.y += (targetY - d.y) * Math.min(1, dt * 3.2);
       d.group.position.set(d.x, d.y + Math.sin(elapsed * 6 + d.phase) * 0.04, d.z);
@@ -2682,6 +2747,9 @@ export class AutomationSystem {
         this.feverMult;
       v.acc += rate * dt;
       const sp = b.vehicleSpeedMult * this.wallEfficiencyMult;
+
+      const prevVX = v.group.position.x;
+      const prevVZ = v.group.position.z;
 
       if (v.kind === 'canoe') {
         v.clock += dt * 0.28 * sp;
@@ -2820,11 +2888,19 @@ export class AutomationSystem {
           v.group.position.set(-(halfSpan + 30), 2.95, vz);
         }
       }
+
+      const vdx = v.group.position.x - prevVX;
+      const vdz = v.group.position.z - prevVZ;
+      if (Math.hypot(vdx, vdz) > 0.001) {
+        v.hybridSprite?.setFacingDirection((vdx - vdz) * Math.SQRT1_2);
+      }
     }
   }
 
   /** 旧時代のアセットを完全破棄 */
   public dispose(): void {
+    for (const hs of this.hybridSprites) hs.dispose();
+    this.hybridSprites.length = 0;
     for (const g of this.geos) g.dispose();
     this.geos.length = 0;
     this.workerCargoPool.dispose();
