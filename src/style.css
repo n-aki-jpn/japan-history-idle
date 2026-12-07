@@ -374,24 +374,31 @@ body {
 /* 解放時1行豆知識トースト（上部HUD直下に固定・白フチ＋濃紺高コントラスト） */
 .trivia-toast {
   align-self: center;
-  margin-top: 8px;
-  max-width: min(96%, 372px);
+  margin-top: 6px;
+  max-width: min(92%, 348px);
   background: rgba(20, 32, 52, 0.94);
-  border: 3px solid #ffffff;
-  border-radius: 18px;
-  padding: 10px 14px;
-  box-shadow: 0 0 0 2px #ffd15c, 0 10px 26px rgba(10, 24, 46, 0.45);
+  border: 2.5px solid #ffffff;
+  border-radius: 16px;
+  padding: 7px 12px;
+  box-shadow: 0 0 0 2px #ffd15c, 0 8px 20px rgba(10, 24, 46, 0.4);
   color: #ffffff;
   text-shadow: 0 1.5px 2px rgba(0, 0, 0, 0.65);
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 16px;
+  gap: 8px;
+  font-size: 14px;
   font-weight: 800;
-  line-height: 1.5;
+  line-height: 1.35;
   translate: 0px 0px;
   scale: 1;
   animation: toast-in 0.28s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+#trivia-toast-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .trivia-toast[hidden] {
@@ -553,13 +560,13 @@ body {
   display: none;
 }
 
-/* 左下の強化サイドカード（390px幅で中央ジョイスティックと干渉しない 126px 幅） */
+/* 左下・右下のコンパクトサイドボタン（390px幅で中央ジョイスティックと干渉しない 98px 幅） */
 .side-card {
   pointer-events: auto;
   position: relative;
   min-block-size: var(--target-size);
   min-inline-size: var(--target-size);
-  width: 126px;
+  width: 98px;
   background: linear-gradient(180deg, #6ef09c 0%, #26b868 100%);
   border: 3px solid #ffffff;
   border-radius: 18px;
@@ -772,20 +779,39 @@ body {
   display: flex;
   align-items: center;
   gap: 5px;
-  max-width: 215px;
-  padding: 6px 12px;
+  max-width: 120px;
+  padding: 5px 10px;
   border-radius: 999px;
-  background: rgba(18, 30, 48, 0.94);
+  background: rgba(18, 30, 48, 0.92);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   border: 2.5px solid #ffffff;
   box-shadow: 0 0 0 2px var(--pill-accent, var(--accent-gold)), 0 5px 14px rgba(0, 0, 0, 0.42);
   color: #ffffff;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
   line-height: 1.3;
   white-space: nowrap;
+}
+
+.offscreen-label {
+  display: none;
+}
+
+/* 右下 Quest（目標・図鑑）コンパクトボタン */
+.quest-fab {
+  background: linear-gradient(180deg, #ffbe5c 0%, #e57a1c 100%);
+  box-shadow: 0 0 0 2px #c25b0a, 0 6px 14px rgba(18, 42, 72, 0.34), inset 0 -3px 0 rgba(130, 50, 0, 0.28);
+  align-items: center;
+  justify-content: center;
+}
+
+.quest-fab .side-badge {
+  font-size: 14px;
+  font-weight: 900;
+  color: #ffffff;
+  text-shadow: 0 1.5px 2px rgba(80, 28, 0, 0.85);
 }
 
 .offscreen-pill[hidden] {

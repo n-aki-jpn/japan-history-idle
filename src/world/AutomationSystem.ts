@@ -16,8 +16,10 @@ import { MultiItemInstancedPool } from './ItemStackRenderer';
 import type { BoarUnit, ForestTreeUnit, JomonWildernessSystem } from './JomonWildernessSystem';
 import type { ProcessorStation } from './ProcessorStation';
 import {
+  createSlashEffectRig,
   createToolRig,
   ToolActionController,
+  type SlashEffectRig,
   type ToolActionKind,
   type ToolPoseOutput,
   type ToolRig,
@@ -91,6 +93,9 @@ interface WorkerAgent {
   rightLeg: THREE.Group;
   toolRig: ToolRig;
   toolAction: ToolActionController;
+  spriteToolPivot: THREE.Group;
+  spriteToolRig: ToolRig;
+  slashEffect: SlashEffectRig;
   x: number;
   z: number;
   angle: number;
@@ -104,7 +109,21 @@ interface WorkerAgent {
   carryItemId: ItemId;
   actionCooldown: number;
   phase: number;
+  dustTimer: number;
   hybridSprite: HybridSpriteHandle | null;
+}
+
+interface WorkerDustParticle {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  maxAge: number;
+  scale: number;
 }
 
 interface DroneAgent {
@@ -141,6 +160,7 @@ const MAX_WORKERS = 24;
 const MAX_ROLE_WORKERS = 12;
 const MAX_DRONES = 8;
 const PUFF_COUNT = 20;
+const WORKER_DUST_COUNT = 24;
 
 /**
  * 自動化システム：
@@ -181,6 +201,9 @@ export class AutomationSystem {
   private readonly workers: WorkerAgent[] = [];
   private readonly drones: DroneAgent[] = [];
   private readonly workerCargoPool: MultiItemInstancedPool;
+  private readonly workerDustMesh: THREE.InstancedMesh;
+  private readonly workerDust: WorkerDustParticle[] = [];
+  private dustSeed = 1337;
   private readonly vehicles: Vehicle[] = [];
   private readonly roleCounts: WorkerBreakdown = {
     hunter: 0,
@@ -311,6 +334,9 @@ export class AutomationSystem {
             rightLeg: rig.rightLeg,
             toolRig: rig.toolRig,
             toolAction: new ToolActionController(),
+            spriteToolPivot: rig.spriteToolPivot,
+            spriteToolRig: rig.spriteToolRig,
+            slashEffect: rig.slashEffect,
             x: 0,
             z: 0.4,
             angle: 0,
@@ -324,6 +350,7 @@ export class AutomationSystem {
             carryItemId: defaultItem,
             actionCooldown: 0,
             phase: nextId * 0.9,
+            dustTimer: (nextId % 4) * 0.05,
             hybridSprite: rig.hybridSprite,
           });
           nextId += 1;
@@ -357,6 +384,9 @@ export class AutomationSystem {
             rightLeg: rig.rightLeg,
             toolRig: rig.toolRig,
             toolAction: new ToolActionController(),
+            spriteToolPivot: rig.spriteToolPivot,
+            spriteToolRig: rig.spriteToolRig,
+            slashEffect: rig.slashEffect,
             x: 0,
             z: 0.4,
             angle: 0,
@@ -370,6 +400,7 @@ export class AutomationSystem {
             carryItemId: defaultItem,
             actionCooldown: 0,
             phase: nextId * 0.9,
+            dustTimer: (nextId % 4) * 0.05,
             hybridSprite: rig.hybridSprite,
           });
           nextId += 1;
@@ -380,6 +411,35 @@ export class AutomationSystem {
     const poolPerItem = Math.max(MAX_WORKERS, this.workers.length) * MAX_STAFF_VISUAL_CARRY;
     this.workerCargoPool = new MultiItemInstancedPool(palette, poolPerItem, era.cargoColor, true);
     this.group.add(this.workerCargoPool.group);
+
+    // 移動中ワーカー足元の白い土煙パフ InstancedMesh プール（ゼロ割り当て）
+    const dustGeo = this.track(new THREE.SphereGeometry(0.095, 7, 5));
+    const dustMat = palette.basic('worker_foot_dust', {
+      color: 0xf7fafc,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    });
+    this.workerDustMesh = new THREE.InstancedMesh(dustGeo, dustMat, WORKER_DUST_COUNT);
+    this.workerDustMesh.frustumCulled = false;
+    this.workerDustMesh.renderOrder = 4;
+    for (let i = 0; i < WORKER_DUST_COUNT; i++) {
+      this.workerDust.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        maxAge: 0.36,
+        scale: 1,
+      });
+      this.workerDustMesh.setMatrixAt(i, this.hiddenMatrix);
+    }
+    this.workerDustMesh.instanceMatrix.needsUpdate = true;
+    this.group.add(this.workerDustMesh);
 
     // ドローンプール
     if (this.findRole(true)) {
@@ -457,6 +517,9 @@ export class AutomationSystem {
     leftLeg: THREE.Group;
     rightLeg: THREE.Group;
     toolRig: ToolRig;
+    spriteToolPivot: THREE.Group;
+    spriteToolRig: ToolRig;
+    slashEffect: SlashEffectRig;
     hybridSprite: HybridSpriteHandle | null;
   } {
     const g = new THREE.Group();
@@ -653,6 +716,16 @@ export class AutomationSystem {
       bodyPivot.add(visor, pack);
     }
 
+    // 2Dスプライト有効時に前面でツールスイング＆斬撃VFXを描画する独立リグ（bodyPivotの外側）
+    const spriteToolPivot = new THREE.Group();
+    spriteToolPivot.visible = false;
+    spriteToolPivot.scale.setScalar(1.25);
+    const spriteToolRig = createToolRig(pal, (geo) => this.track(geo));
+    spriteToolRig.setVisibleTool('none');
+    spriteToolPivot.add(spriteToolRig.root);
+    const slashEffect = createSlashEffectRig();
+    g.add(spriteToolPivot, slashEffect.root);
+
     const hybridSprite =
       this.assetManager?.attachHybridSprite({
         parent: g,
@@ -662,10 +735,23 @@ export class AutomationSystem {
         width: 1.0,
         height: 1.22,
         shadowRadius: 0.3,
+        category: 'character',
       }) ?? null;
     if (hybridSprite) this.hybridSprites.push(hybridSprite);
 
-    return { group: g, bodyPivot, leftArm, rightArm, leftLeg, rightLeg, toolRig, hybridSprite };
+    return {
+      group: g,
+      bodyPivot,
+      leftArm,
+      rightArm,
+      leftLeg,
+      rightLeg,
+      toolRig,
+      spriteToolPivot,
+      spriteToolRig,
+      slashEffect,
+      hybridSprite,
+    };
   }
 
   private buildDrone(id: number): DroneAgent {
@@ -1355,6 +1441,8 @@ export class AutomationSystem {
           w.actionCooldown = 0;
           w.toolAction.clearTarget();
           w.toolRig.setThrustOffset(0);
+          w.spriteToolPivot.visible = false;
+          w.spriteToolRig.setThrustOffset(0);
         }
         continue;
       }
@@ -1368,10 +1456,14 @@ export class AutomationSystem {
         w.eraNodeTarget = null;
         w.toolAction.clearTarget();
         w.toolRig.setThrustOffset(0);
+        w.spriteToolPivot.visible = false;
+        w.spriteToolRig.setThrustOffset(0);
         this.initWorkerSpawnPos(w, hub);
       }
 
       w.actionCooldown = Math.max(0, w.actionCooldown - dt);
+      const prevWX = w.x;
+      const prevWZ = w.z;
 
       let moving = false;
       let jammed = false;
@@ -1415,6 +1507,20 @@ export class AutomationSystem {
         w.angle += diff * Math.min(1, dt * 16);
       }
 
+      const workerMoveSpeed = dt > 1e-5 ? Math.hypot(w.x - prevWX, w.z - prevWZ) / dt : 0;
+      const lungeAngle = pose.desiredFacingAngle ?? w.angle;
+      const lungeDirScreenX = (Math.sin(lungeAngle) - Math.cos(lungeAngle)) * Math.SQRT1_2;
+
+      w.hybridSprite?.updateActorMotion({
+        dt,
+        elapsedSec: elapsed,
+        speed: workerMoveSpeed,
+        maxSpeed: Math.max(baseSpeed, 3.1),
+        lungePhase: pose.active ? w.toolAction.getPhase() : -1,
+        lungeDirScreenX,
+      });
+
+      const spriteActive = Boolean(w.hybridSprite?.isSpriteActive());
       w.phase += dt * (jammed ? 18 : moving ? 10 : 2);
       const bob = pose.active
         ? 0
@@ -1423,8 +1529,42 @@ export class AutomationSystem {
           : moving
             ? Math.abs(Math.sin(w.phase)) * 0.07
             : 0;
-      w.group.position.set(w.x, bob, w.z);
+      w.group.position.set(w.x, spriteActive ? 0 : bob, w.z);
       w.group.rotation.y = w.angle;
+
+      // 2Dスプライト有効時：カメラ前面へ3Dツール＆斬撃VFXを重ねて採集手応えを演出
+      if (spriteActive && pose.visibleTool !== 'none') {
+        w.spriteToolPivot.visible = true;
+        const cosA = Math.cos(w.angle);
+        const sinA = Math.sin(w.angle);
+        w.spriteToolPivot.position.set(
+          0.24 * cosA - 0.24 * sinA,
+          0.56,
+          0.24 * sinA + 0.24 * cosA
+        );
+        w.spriteToolPivot.rotation.set(pose.rightArmRotX, 0, pose.rightArmRotZ);
+        w.spriteToolRig.setVisibleTool(pose.visibleTool);
+        w.spriteToolRig.setThrustOffset(pose.toolOffsetZ);
+      } else {
+        w.spriteToolPivot.visible = false;
+      }
+
+      if (pose.hitTriggered && spriteActive) {
+        w.slashEffect.trigger(0);
+        w.hybridSprite?.triggerImpact(0.65, lungeDirScreenX);
+      }
+      w.slashEffect.update(dt);
+
+      // 移動中ワーカーの足元から白い土煙パフを発生
+      if (workerMoveSpeed > 0.45) {
+        w.dustTimer -= dt;
+        if (w.dustTimer <= 0) {
+          w.dustTimer = 0.22;
+          this.spawnWorkerDust(w.x, w.z, w.angle);
+        }
+      } else {
+        w.dustTimer = 0.06;
+      }
 
       const relax = 1 - Math.exp(-12 * dt);
       if (pose.active) {
@@ -1475,7 +1615,60 @@ export class AutomationSystem {
     }
 
     this.workerCargoPool.endFrame();
-    void elapsed;
+    this.updateWorkerDust(dt);
+  }
+
+  private nextDustRand(): number {
+    this.dustSeed = (this.dustSeed * 1664525 + 1013904223) >>> 0;
+    return this.dustSeed / 4294967296;
+  }
+
+  /** 移動中のワーカー背後に小さな白い足元土煙パフを1粒発生（ゼロ割り当て） */
+  private spawnWorkerDust(x: number, z: number, angle: number): void {
+    for (let i = 0; i < WORKER_DUST_COUNT; i++) {
+      const p = this.workerDust[i];
+      if (!p || p.active) continue;
+      p.active = true;
+      p.x = x - Math.sin(angle) * 0.22 + (this.nextDustRand() - 0.5) * 0.14;
+      p.y = 0.08;
+      p.z = z - Math.cos(angle) * 0.22 + (this.nextDustRand() - 0.5) * 0.14;
+      p.vx = -Math.sin(angle) * 0.25 + (this.nextDustRand() - 0.5) * 0.22;
+      p.vy = 0.34 + this.nextDustRand() * 0.24;
+      p.vz = -Math.cos(angle) * 0.25 + (this.nextDustRand() - 0.5) * 0.22;
+      p.age = 0;
+      p.maxAge = 0.28 + this.nextDustRand() * 0.14;
+      p.scale = 0.55 + this.nextDustRand() * 0.32;
+      return;
+    }
+  }
+
+  /** ワーカー足元土煙プールの毎フレーム更新（ゼロ割り当て） */
+  private updateWorkerDust(dt: number): void {
+    let dirty = false;
+    for (let i = 0; i < WORKER_DUST_COUNT; i++) {
+      const p = this.workerDust[i];
+      if (!p || !p.active) continue;
+      dirty = true;
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        p.active = false;
+        this.workerDustMesh.setMatrixAt(i, this.hiddenMatrix);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      const t = p.age / p.maxAge;
+      const sc = p.scale * (0.45 + Math.sin(t * Math.PI) * 1.15) * (1 - t * 0.35);
+      this.dummy.position.set(p.x, p.y, p.z);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.setScalar(Math.max(0.01, sc));
+      this.dummy.updateMatrix();
+      this.workerDustMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    if (dirty) {
+      this.workerDustMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private updateStandardWorker(
@@ -2043,7 +2236,9 @@ export class AutomationSystem {
       } else {
         w.toolAction.setTarget(toolKind, w.eraNodeTarget.x, w.eraNodeTarget.z);
         if (toolKind === 'laser_beam') {
-          w.toolRig.setBeamLength(Math.max(0.45, dist - 0.35));
+          const beamLen = Math.max(0.45, dist - 0.35);
+          w.toolRig.setBeamLength(beamLen);
+          w.spriteToolRig.setBeamLength(beamLen);
         }
       }
     } else {
@@ -2685,13 +2880,21 @@ export class AutomationSystem {
       const dx = targetX - d.x;
       const dz = targetZ - d.z;
       const dist = Math.hypot(dx, dz);
+      let droneStep = 0;
       if (dist > 1e-4) {
-        const step = Math.min(dist, speed * dt);
-        d.x += (dx / dist) * step;
-        d.z += (dz / dist) * step;
+        droneStep = Math.min(dist, speed * dt);
+        d.x += (dx / dist) * droneStep;
+        d.z += (dz / dist) * droneStep;
         d.group.rotation.y = Math.atan2(dx, dz);
         d.hybridSprite?.setFacingDirection((dx - dz) * Math.SQRT1_2);
       }
+      const droneSpeed = dt > 1e-5 ? droneStep / dt : 0;
+      d.hybridSprite?.updateActorMotion({
+        dt,
+        elapsedSec: elapsed,
+        speed: droneSpeed * 0.2,
+        maxSpeed: speed,
+      });
       d.y += (targetY - d.y) * Math.min(1, dt * 3.2);
       d.group.position.set(d.x, d.y + Math.sin(elapsed * 6 + d.phase) * 0.04, d.z);
       d.group.rotation.z = Math.sin(elapsed * 3 + d.phase) * 0.06;
@@ -2891,19 +3094,31 @@ export class AutomationSystem {
 
       const vdx = v.group.position.x - prevVX;
       const vdz = v.group.position.z - prevVZ;
-      if (Math.hypot(vdx, vdz) > 0.001) {
+      const vDist = Math.hypot(vdx, vdz);
+      if (vDist > 0.001) {
         v.hybridSprite?.setFacingDirection((vdx - vdz) * Math.SQRT1_2);
       }
+      const vSpeed = dt > 1e-5 ? Math.min(vDist / dt, 10.0) : 0;
+      v.hybridSprite?.updateActorMotion({
+        dt,
+        elapsedSec: elapsed,
+        speed: Math.min(vSpeed * 0.18, 1.2),
+        maxSpeed: 6.0,
+      });
     }
   }
 
   /** 旧時代のアセットを完全破棄 */
   public dispose(): void {
+    for (const w of this.workers) {
+      w.slashEffect.dispose();
+    }
     for (const hs of this.hybridSprites) hs.dispose();
     this.hybridSprites.length = 0;
     for (const g of this.geos) g.dispose();
     this.geos.length = 0;
     this.workerCargoPool.dispose();
+    this.workerDustMesh.dispose();
     this.sleeperMesh?.dispose();
     this.railMesh?.dispose();
     this.steamMesh?.dispose();

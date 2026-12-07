@@ -37,6 +37,7 @@ export interface BoarUnit {
   hpBarGroup: THREE.Group;
   hpFillMesh: THREE.Mesh;
   hybridSprite: HybridSpriteHandle | null;
+  dustTimer: number;
 }
 
 export interface ForestTreeUnit {
@@ -95,6 +96,7 @@ interface CustomerSlotRuntime {
   orderRemaining: number;
   tunicIndex: number;
   phase: number;
+  hybridSprite: HybridSpriteHandle | null;
 }
 
 interface DepartingCustomer {
@@ -105,6 +107,7 @@ interface DepartingCustomer {
   z: number;
   elapsed: number;
   duration: number;
+  hybridSprite: HybridSpriteHandle | null;
 }
 
 const QUEUE_COORDS: readonly [number, number][] = [
@@ -122,6 +125,7 @@ const TREE_FALL_DURATION = 0.42;
 const WOOD_CHIP_COUNT = 48;
 const HIT_SPARK_COUNT = 36;
 const SMOKE_PUFF_COUNT = 36;
+const BOAR_DUST_COUNT = 16;
 
 const CUSTOMER_TUNIC_COLORS: readonly number[] = [0xd97b4a, 0x5b8c5a, 0x4f7cac, 0xb56576, 0xc9933b];
 
@@ -155,15 +159,18 @@ export class JomonWildernessSystem {
   // 共有フラッシュマテリアル（被弾時白フラッシュ用）
   private readonly boarFlashMat: THREE.MeshBasicMaterial | null = null;
 
-  // 木くず・ヒット火花・イノシシ煙の InstancedMesh パーティクルプール（ゼロ割り当て）
+  // 木くず・ヒット火花・イノシシ煙・足元土煙の InstancedMesh パーティクルプール（ゼロ割り当て）
   private woodChipPool: THREE.InstancedMesh | null = null;
   private hitSparkPool: THREE.InstancedMesh | null = null;
   private smokePuffPool: THREE.InstancedMesh | null = null;
+  private boarDustPool: THREE.InstancedMesh | null = null;
   private readonly woodChips: WildParticle[] = [];
   private readonly hitSparks: WildParticle[] = [];
   private readonly smokePuffs: WildParticle[] = [];
+  private readonly boarDust: WildParticle[] = [];
 
   // 交換所・行列NPC
+  private stallSprite: HybridSpriteHandle | null = null;
   private vendorRingMesh: THREE.Mesh | null = null;
   private readonly customerQueue: CustomerSlotRuntime[] = [];
   private departingCustomer: DepartingCustomer | null = null;
@@ -338,6 +345,8 @@ export class JomonWildernessSystem {
 
     const sprite = new THREE.Sprite(mat);
     sprite.renderOrder = 13;
+    // フィールドの文字情報を削減し、施設・ゾーンの常時日本語ラベルを非表示にする
+    sprite.visible = false;
     return sprite;
   }
 
@@ -387,6 +396,37 @@ export class JomonWildernessSystem {
     const smokeGeo = this.trackGeo(new THREE.SphereGeometry(0.18, 8, 6));
     const smokeMat = this.basic('pt_smoke_puff', { color: 0xfafcff });
     this.smokePuffPool = this.initParticlePool(SMOKE_PUFF_COUNT, smokeGeo, smokeMat, this.smokePuffs);
+
+    const dustGeo = this.trackGeo(new THREE.SphereGeometry(0.1, 7, 5));
+    const dustMat = this.basic('pt_boar_dust', {
+      color: 0xf7fafc,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    });
+    this.boarDustPool = this.initParticlePool(BOAR_DUST_COUNT, dustGeo, dustMat, this.boarDust);
+    this.boarDustPool.renderOrder = 4;
+  }
+
+  /** 移動中のイノシシ足元に小さな白い土煙パフを1粒発生させる（ゼロ割り当て） */
+  private spawnBoarDust(x: number, z: number, angle: number): void {
+    for (let i = 0; i < this.boarDust.length; i++) {
+      const p = this.boarDust[i];
+      if (!p || p.active) continue;
+      p.active = true;
+      p.x = x - Math.sin(angle) * 0.24 + this.randRange(-0.08, 0.08);
+      p.y = 0.08;
+      p.z = z - Math.cos(angle) * 0.24 + this.randRange(-0.08, 0.08);
+      p.vx = -Math.sin(angle) * 0.28 + this.randRange(-0.14, 0.14);
+      p.vy = this.randRange(0.32, 0.58);
+      p.vz = -Math.cos(angle) * 0.28 + this.randRange(-0.14, 0.14);
+      p.age = 0;
+      p.maxAge = this.randRange(0.3, 0.44);
+      p.scale = this.randRange(0.55, 0.85);
+      p.rotSpeedX = 0;
+      p.rotSpeedY = 0;
+      return;
+    }
   }
 
   private spawnWoodChips(x: number, y: number, z: number, count: number): void {
@@ -604,6 +644,7 @@ export class JomonWildernessSystem {
           width: 1.18,
           height: 1.0,
           shadowRadius: 0.34,
+          category: 'animal',
         }) ?? null;
       if (hybridSprite) this.hybridSprites.push(hybridSprite);
 
@@ -614,6 +655,7 @@ export class JomonWildernessSystem {
       const unlocked = extraPlotId === null;
       g.position.set(x, 0, z);
       g.visible = unlocked;
+      hybridSprite?.setVisible(unlocked);
       this.group.add(g);
 
       this.boars.push({
@@ -648,6 +690,7 @@ export class JomonWildernessSystem {
         hpBarGroup,
         hpFillMesh,
         hybridSprite,
+        dustTimer: (id % 4) * 0.06,
       });
     };
 
@@ -752,18 +795,27 @@ export class JomonWildernessSystem {
       c3.castShadow = true;
       canopyFallback.add(c1, c2, c3);
 
+      // 2D木スプライトは地面 (x, 0, z) の独立アンカーへ直接接続し、伐採時の非表示・再成長・風揺れを綺麗に制御
+      const treeSpriteAnchor = new THREE.Group();
+      treeSpriteAnchor.position.set(x, 0, z);
+      this.group.add(treeSpriteAnchor);
+
       const treeSprite =
         this.assetManager?.attachHybridSprite({
-          parent: canopyGroup,
-          fallbackObj: canopyFallback,
+          parent: treeSpriteAnchor,
+          fallbackObj: canopyGroup,
           era: this.eraId,
           id: extraPlotId ? 'giant_tree' : 'tree',
-          width: extraPlotId ? 1.85 : 1.5,
-          height: extraPlotId ? 2.2 : 1.85,
-          shadowRadius: extraPlotId ? 0.5 : 0.4,
-          yOffset: -0.28,
+          width: extraPlotId ? 2.8 : 2.35,
+          height: extraPlotId ? 2.95 : 2.45,
+          shadowRadius: extraPlotId ? 0.78 : 0.65,
+          category: 'tree',
         }) ?? null;
-      if (treeSprite) this.hybridSprites.push(treeSprite);
+      if (treeSprite) {
+        treeSprite.setVisible(unlocked);
+        treeSprite.setScaleMultiplier(baseScale);
+        this.hybridSprites.push(treeSprite);
+      }
 
       const { hpBarGroup, hpFillMesh } = this.createHpBar(0.84, 'hp_fill_tree', 0x69f08c);
       hpBarGroup.position.set(x, 1.85, z);
@@ -899,10 +951,12 @@ export class JomonWildernessSystem {
         fallbackObj: stallFallback,
         era: this.eraId,
         id: 'trading_post',
-        width: 2.15,
-        height: 2.05,
-        shadowRadius: 0.72,
+        width: 2.85,
+        height: 2.85,
+        shadowRadius: 0.95,
+        category: 'building',
       }) ?? null;
+    this.stallSprite = stallSprite;
     if (stallSprite) this.hybridSprites.push(stallSprite);
 
     const signSprite = this.createPillLabel('🍖 交換所', '#ffe066', 280);
@@ -936,12 +990,13 @@ export class JomonWildernessSystem {
       const coord = QUEUE_COORDS[i];
       if (!coord) continue;
       const tunicIdx = i % CUSTOMER_TUNIC_COLORS.length;
-      const { group, bodyPivot } = this.createCustomerMesh(tunicIdx);
+      const { group, bodyPivot, hybridSprite } = this.createCustomerMesh(tunicIdx);
       const lookX = i === 0 ? TRADING_STALL_POS_X - coord[0] : (QUEUE_COORDS[i - 1]?.[0] ?? 1.15) - coord[0];
       const lookZ = i === 0 ? TRADING_STALL_POS_Z - coord[1] : (QUEUE_COORDS[i - 1]?.[1] ?? -0.15) - coord[1];
       const initAngle = Math.atan2(lookX, lookZ);
       group.position.set(coord[0], 0, coord[1]);
       group.rotation.y = initAngle;
+      hybridSprite?.setFacingDirection((lookX - lookZ) * Math.SQRT1_2);
       this.group.add(group);
 
       this.customerQueue.push({
@@ -953,11 +1008,13 @@ export class JomonWildernessSystem {
         orderRemaining: this.nextOrderAmount(),
         tunicIndex: tunicIdx,
         phase: i * 1.1,
+        hybridSprite,
       });
     }
 
     const depMesh = this.createCustomerMesh(4);
     depMesh.group.visible = false;
+    depMesh.hybridSprite?.setVisible(false);
     this.group.add(depMesh.group);
     this.departingCustomer = {
       active: false,
@@ -967,6 +1024,7 @@ export class JomonWildernessSystem {
       z: -0.15,
       elapsed: 0,
       duration: 0.48,
+      hybridSprite: depMesh.hybridSprite,
     };
 
     // 先頭客の注文吹き出し
@@ -992,7 +1050,11 @@ export class JomonWildernessSystem {
     this.refreshBubbleTexture(true);
   }
 
-  private createCustomerMesh(tunicIndex: number): { group: THREE.Group; bodyPivot: THREE.Group } {
+  private createCustomerMesh(tunicIndex: number): {
+    group: THREE.Group;
+    bodyPivot: THREE.Group;
+    hybridSprite: HybridSpriteHandle | null;
+  } {
     const group = new THREE.Group();
     const bodyPivot = new THREE.Group();
     group.add(bodyPivot);
@@ -1047,17 +1109,18 @@ export class JomonWildernessSystem {
 
     const custSprite =
       this.assetManager?.attachHybridSprite({
-        parent: bodyPivot,
-        fallbackObj: fallbackGroup,
+        parent: group,
+        fallbackObj: bodyPivot,
         era: this.eraId,
         id: `customer_${tunicIndex % 3}`,
         width: 0.95,
         height: 1.15,
         shadowRadius: 0.28,
+        category: 'character',
       }) ?? null;
     if (custSprite) this.hybridSprites.push(custSprite);
 
-    return { group, bodyPivot };
+    return { group, bodyPivot, hybridSprite: custSprite };
   }
 
   private nextOrderAmount(): number {
@@ -1165,6 +1228,8 @@ export class JomonWildernessSystem {
         boar.hpBarGroup.visible = false;
         boar.hpFillMesh.scale.x = 1;
         boar.group.visible = true;
+        boar.hybridSprite?.setVisible(true);
+        boar.hybridSprite?.setScaleMultiplier(boar.popScale);
       }
     }
 
@@ -1187,10 +1252,12 @@ export class JomonWildernessSystem {
         tree.popScaleTimer = 0.28;
         tree.hpBarGroup.visible = false;
         tree.hpFillMesh.scale.x = 1;
-        tree.stumpGroup.visible = true;
-        tree.canopyGroup.visible = true;
+        tree.stumpGroup.visible = !tree.hybridSprite?.isSpriteActive();
+        tree.canopyGroup.visible = !tree.hybridSprite?.isSpriteActive();
         tree.canopyGroup.rotation.set(0, 0, 0);
         tree.canopyGroup.scale.setScalar(tree.baseScale);
+        tree.hybridSprite?.setVisible(true);
+        tree.hybridSprite?.setScaleMultiplier(tree.baseScale);
       }
     }
   }
@@ -1228,6 +1295,7 @@ export class JomonWildernessSystem {
     tree.hitShakeTimer = 0.24;
     tree.hitTiltX = dx;
     tree.hitTiltZ = dz;
+    tree.hybridSprite?.triggerImpact(1.15, (dx - dz) * Math.SQRT1_2);
     this.spawnWoodChips(tree.x, 0.55, tree.z, 8);
 
     if (tree.hp <= 0) {
@@ -1237,6 +1305,10 @@ export class JomonWildernessSystem {
       tree.fallDirX = dx;
       tree.fallDirZ = dz;
       tree.hpBarGroup.visible = false;
+      if (tree.hybridSprite?.isSpriteActive()) {
+        tree.hybridSprite.setVisible(false);
+        tree.stumpGroup.visible = true;
+      }
       return { hit: true, felled: true, x: tree.x, z: tree.z, dropCount: 2, remainingHp: 0 };
     }
 
@@ -1293,6 +1365,7 @@ export class JomonWildernessSystem {
     }
     boar.knockVx = dx * 4.4;
     boar.knockVz = dz * 4.4;
+    boar.hybridSprite?.triggerImpact(1.1, (dx - dz) * Math.SQRT1_2);
     this.spawnHitSparks(boar.x, 0.34, boar.z, 6);
 
     if (boar.hp <= 0) {
@@ -1306,6 +1379,7 @@ export class JomonWildernessSystem {
       boar.hopTimer = 0;
       this.restoreBoarMaterials(boar);
       boar.group.visible = false;
+      boar.hybridSprite?.setVisible(false);
       boar.hpBarGroup.visible = false;
       this.spawnSmokePuffs(boar.x, 0.28, boar.z, 10);
       return {
@@ -1437,6 +1511,7 @@ export class JomonWildernessSystem {
     boar.hopTimer = 0;
     this.restoreBoarMaterials(boar);
     boar.group.visible = false;
+    boar.hybridSprite?.setVisible(false);
     boar.hpBarGroup.visible = false;
     this.spawnSmokePuffs(boar.x, 0.28, boar.z, 10);
     return true;
@@ -1510,6 +1585,10 @@ export class JomonWildernessSystem {
     tree.fallDirX = 1;
     tree.fallDirZ = 0;
     tree.hpBarGroup.visible = false;
+    if (tree.hybridSprite?.isSpriteActive()) {
+      tree.hybridSprite.setVisible(false);
+      tree.stumpGroup.visible = true;
+    }
     this.spawnWoodChips(tree.x, 0.55, tree.z, 8);
     return true;
   }
@@ -1527,6 +1606,7 @@ export class JomonWildernessSystem {
     const customerX = front.x;
     const customerZ = front.z;
     front.orderRemaining -= 1;
+    this.stallSprite?.triggerImpact(0.35);
     const orderCompleted = front.orderRemaining <= 0;
 
     if (orderCompleted) {
@@ -1539,7 +1619,10 @@ export class JomonWildernessSystem {
         this.departingCustomer.elapsed = 0;
         this.departingCustomer.group.position.set(front.x, 0, front.z);
         this.departingCustomer.group.rotation.y = Math.PI * 0.35;
+        this.departingCustomer.group.scale.setScalar(1);
         this.departingCustomer.group.visible = true;
+        this.departingCustomer.hybridSprite?.setVisible(true);
+        this.departingCustomer.hybridSprite?.setScaleMultiplier(1);
       }
 
       // 配列先頭を末尾へ回し、新しい客として列の後ろから歩み寄らせる
@@ -1705,6 +1788,7 @@ export class JomonWildernessSystem {
     for (const boar of this.boars) {
       if (!boar.unlocked) {
         boar.group.visible = false;
+        boar.hybridSprite?.setVisible(false);
         continue;
       }
 
@@ -1728,8 +1812,10 @@ export class JomonWildernessSystem {
           boar.targetX = this.randRange(boar.minX, boar.maxX);
           boar.targetZ = this.randRange(boar.minZ, boar.maxZ);
           boar.group.visible = true;
+          boar.hybridSprite?.setVisible(true);
         } else {
           boar.group.visible = false;
+          boar.hybridSprite?.setVisible(false);
           continue;
         }
       }
@@ -1741,6 +1827,9 @@ export class JomonWildernessSystem {
           this.restoreBoarMaterials(boar);
         }
       }
+
+      const prevBoarX = boar.x;
+      const prevBoarZ = boar.z;
 
       if (Math.abs(boar.knockVx) > 0.01 || Math.abs(boar.knockVz) > 0.01) {
         boar.x = Math.max(boar.minX, Math.min(boar.maxX, boar.x + boar.knockVx * dt));
@@ -1779,6 +1868,20 @@ export class JomonWildernessSystem {
         boar.hybridSprite?.setFacingDirection((dx - dz) * Math.SQRT1_2);
       }
 
+      const stepDist = Math.hypot(boar.x - prevBoarX, boar.z - prevBoarZ);
+      const moveSpeed = dt > 1e-5 ? stepDist / dt : 0;
+
+      // 移動中のイノシシ足元から白い土煙パフを発生
+      if (moveSpeed > 0.25) {
+        boar.dustTimer -= dt;
+        if (boar.dustTimer <= 0) {
+          boar.dustTimer = 0.26;
+          this.spawnBoarDust(boar.x, boar.z, boar.angle);
+        }
+      } else {
+        boar.dustTimer = 0.08;
+      }
+
       boar.trotPhase += dt * boar.speed * 11;
       const swingA = Math.sin(boar.trotPhase) * 0.45;
       const l0 = boar.legs[0];
@@ -1790,10 +1893,20 @@ export class JomonWildernessSystem {
       if (l2) l2.rotation.x = -swingA;
       if (l3) l3.rotation.x = swingA;
 
+      const boarSpriteActive = Boolean(boar.hybridSprite?.isSpriteActive());
       const bobY = Math.abs(Math.sin(boar.trotPhase)) * 0.032 + hopY;
-      boar.group.position.set(boar.x, bobY, boar.z);
+      boar.group.position.set(boar.x, boarSpriteActive ? 0 : bobY, boar.z);
       boar.group.rotation.y = boar.angle;
-      boar.group.scale.setScalar(boar.popScale);
+      boar.group.scale.setScalar(boarSpriteActive ? 1 : boar.popScale);
+
+      boar.hybridSprite?.setVisible(boar.unlocked && boar.alive);
+      boar.hybridSprite?.setScaleMultiplier(boar.popScale);
+      boar.hybridSprite?.updateActorMotion({
+        dt,
+        elapsedSec,
+        speed: moveSpeed,
+        maxSpeed: boar.speed,
+      });
 
       const showHp = boar.hp < boar.maxHp;
       boar.hpBarGroup.visible = showHp;
@@ -1806,38 +1919,47 @@ export class JomonWildernessSystem {
     // 2. 森の木々のヒット揺れ・倒木・再生ディレイ・ポンッと出現・風揺れ
     const treeGrowthRate = this.regrowMult / 1.4;
     for (const tree of this.trees) {
+      const spriteActive = Boolean(tree.hybridSprite?.isSpriteActive());
+
       if (!tree.unlocked) {
         tree.stumpGroup.visible = false;
         tree.canopyGroup.visible = false;
         tree.hpBarGroup.visible = false;
+        tree.hybridSprite?.setVisible(false);
         continue;
       }
-
-      tree.stumpGroup.visible = true;
 
       if (tree.fallingTimer > 0) {
         tree.fallingTimer = Math.max(0, tree.fallingTimer - dt);
         tree.hpBarGroup.visible = false;
-        const u = 1 - tree.fallingTimer / tree.fallDuration;
-        const tilt = u * u * (85 * (Math.PI / 180));
-        tree.canopyGroup.visible = true;
-        tree.canopyGroup.scale.setScalar(tree.baseScale);
-        tree.canopyGroup.rotation.x = tree.fallDirZ * tilt;
-        tree.canopyGroup.rotation.z = -tree.fallDirX * tilt;
+        tree.stumpGroup.visible = true;
+        if (spriteActive) {
+          tree.hybridSprite?.setVisible(false);
+        } else {
+          const u = 1 - tree.fallingTimer / tree.fallDuration;
+          const tilt = u * u * (85 * (Math.PI / 180));
+          tree.canopyGroup.visible = true;
+          tree.canopyGroup.scale.setScalar(tree.baseScale);
+          tree.canopyGroup.rotation.x = tree.fallDirZ * tilt;
+          tree.canopyGroup.rotation.z = -tree.fallDirX * tilt;
+        }
 
         if (tree.fallingTimer <= 0) {
           tree.growth = 0;
           tree.canopyGroup.visible = false;
           tree.canopyGroup.rotation.set(0, 0, 0);
           tree.regrowDelayTimer = 2.6 / this.regrowMult;
+          tree.hybridSprite?.setVisible(false);
         }
         continue;
       }
 
       if (tree.regrowDelayTimer > 0) {
         tree.regrowDelayTimer = Math.max(0, tree.regrowDelayTimer - dt);
+        tree.stumpGroup.visible = true;
         tree.canopyGroup.visible = false;
         tree.hpBarGroup.visible = false;
+        tree.hybridSprite?.setVisible(false);
         if (tree.regrowDelayTimer <= 0) {
           tree.growth = 0.06;
         }
@@ -1847,12 +1969,18 @@ export class JomonWildernessSystem {
       if (tree.growth < 1) {
         tree.growth = Math.min(1, tree.growth + dt * treeGrowthRate);
         tree.hpBarGroup.visible = false;
-        if (tree.growth < 0.05) {
+        const growthScale = 0.18 + 0.82 * tree.growth;
+        const spriteShow = tree.growth > 0.08;
+        tree.stumpGroup.visible = !spriteActive || !spriteShow;
+        if (spriteActive) {
+          tree.hybridSprite?.setVisible(spriteShow);
+          tree.hybridSprite?.setScaleMultiplier(tree.baseScale * growthScale);
+          tree.hybridSprite?.updateTreeMotion(dt, elapsedSec, tree.swayPhase, 0);
+        } else if (tree.growth < 0.05) {
           tree.canopyGroup.visible = false;
         } else {
           tree.canopyGroup.visible = true;
-          const sc = tree.baseScale * (0.18 + 0.82 * tree.growth);
-          tree.canopyGroup.scale.setScalar(sc);
+          tree.canopyGroup.scale.setScalar(tree.baseScale * growthScale);
           tree.canopyGroup.rotation.set(0, 0, 0);
         }
         if (tree.growth >= 1) {
@@ -1863,26 +1991,41 @@ export class JomonWildernessSystem {
         continue;
       }
 
-      // 成熟状態
-      tree.canopyGroup.visible = true;
+      // 成熟状態（2Dスプライト有効時は3D切り株を隠して浮きや重なりを防止）
+      tree.stumpGroup.visible = !spriteActive;
+      let popMult = 1;
       if (tree.popScaleTimer > 0) {
         tree.popScaleTimer = Math.max(0, tree.popScaleTimer - dt);
         const p = 1 - tree.popScaleTimer / 0.28;
-        const popMult = 1 + Math.sin(p * Math.PI) * 0.22;
-        tree.canopyGroup.scale.setScalar(tree.baseScale * popMult);
-      } else {
-        tree.canopyGroup.scale.setScalar(tree.baseScale);
+        popMult = 1 + Math.sin(p * Math.PI) * 0.22;
       }
 
+      const prevHitTimer = tree.hitShakeTimer;
       if (tree.hitShakeTimer > 0) {
         tree.hitShakeTimer = Math.max(0, tree.hitShakeTimer - dt);
-        const env = tree.hitShakeTimer / 0.24;
-        const kick = 0.14 * env + Math.sin((1 - env) * Math.PI * 3.5) * 0.16 * env;
-        tree.canopyGroup.rotation.x = tree.hitTiltZ * kick;
-        tree.canopyGroup.rotation.z = -tree.hitTiltX * kick;
+      }
+
+      if (spriteActive) {
+        tree.hybridSprite?.setVisible(true);
+        tree.hybridSprite?.setScaleMultiplier(tree.baseScale * popMult);
+        tree.hybridSprite?.updateTreeMotion(
+          dt,
+          elapsedSec,
+          tree.swayPhase,
+          prevHitTimer > 0 ? prevHitTimer / 0.24 : 0
+        );
       } else {
-        tree.canopyGroup.rotation.x = 0;
-        tree.canopyGroup.rotation.z = Math.sin(elapsedSec * 1.8 + tree.swayPhase) * 0.035;
+        tree.canopyGroup.visible = true;
+        tree.canopyGroup.scale.setScalar(tree.baseScale * popMult);
+        if (tree.hitShakeTimer > 0) {
+          const env = tree.hitShakeTimer / 0.24;
+          const kick = 0.14 * env + Math.sin((1 - env) * Math.PI * 3.5) * 0.16 * env;
+          tree.canopyGroup.rotation.x = tree.hitTiltZ * kick;
+          tree.canopyGroup.rotation.z = -tree.hitTiltX * kick;
+        } else {
+          tree.canopyGroup.rotation.x = 0;
+          tree.canopyGroup.rotation.z = Math.sin(elapsedSec * 1.8 + tree.swayPhase) * 0.035;
+        }
       }
 
       const showTreeHp = tree.hp < tree.maxHp;
@@ -1892,10 +2035,11 @@ export class JomonWildernessSystem {
       }
     }
 
-    // 2.5. 採集アクションパーティクル更新（ゼロ割り当て）
+    // 2.5. 採集アクション＆足元土煙パーティクル更新（ゼロ割り当て）
     this.updateParticlePool(this.woodChipPool, this.woodChips, -10.5, false, dt);
     this.updateParticlePool(this.hitSparkPool, this.hitSparks, -6.0, false, dt);
     this.updateParticlePool(this.smokePuffPool, this.smokePuffs, 0.35, true, dt);
+    this.updateParticlePool(this.boarDustPool, this.boarDust, 0.3, true, dt);
 
     // 3. 加工ステーション＆積み上げアイテム一括描画
     if (this.itemPool) {
@@ -1909,7 +2053,8 @@ export class JomonWildernessSystem {
       this.itemPool.endFrame();
     }
 
-    // 4. 交換所リング＆行列客のアニメーション
+    // 4. 交換所リング・屋台リアクション＆行列客のアニメーション
+    this.stallSprite?.updateStationPulse(dt, elapsedSec, false);
     if (this.vendorRingMesh) {
       const pulse = 1 + Math.sin(elapsedSec * 4.2) * 0.06;
       this.vendorRingMesh.scale.set(pulse, 1, pulse);
@@ -1924,8 +2069,11 @@ export class JomonWildernessSystem {
       const dx = slot[0] - c.x;
       const dz = slot[1] - c.z;
       const dist = Math.hypot(dx, dz);
-      c.x += dx * lerpRate;
-      c.z += dz * lerpRate;
+      const stepX = dx * lerpRate;
+      const stepZ = dz * lerpRate;
+      c.x += stepX;
+      c.z += stepZ;
+      const moveSpeed = dt > 1e-5 ? Math.hypot(stepX, stepZ) / dt : 0;
 
       const walkBounce =
         dist > 0.04
@@ -1941,7 +2089,14 @@ export class JomonWildernessSystem {
         i === 0 ? TRADING_STALL_POS_Z - c.z : (QUEUE_COORDS[i - 1]?.[1] ?? -0.15) - c.z;
       if (Math.hypot(lookX, lookZ) > 0.05) {
         c.group.rotation.y = Math.atan2(lookX, lookZ);
+        c.hybridSprite?.setFacingDirection((lookX - lookZ) * Math.SQRT1_2);
       }
+      c.hybridSprite?.updateActorMotion({
+        dt,
+        elapsedSec,
+        speed: moveSpeed,
+        maxSpeed: 2.6,
+      });
     }
 
     // 喜びジャンプで退場する客
@@ -1952,12 +2107,23 @@ export class JomonWildernessSystem {
       if (t >= 1) {
         dep.active = false;
         dep.group.visible = false;
+        dep.hybridSprite?.setVisible(false);
       } else {
         dep.x += dt * 1.45;
         dep.z += dt * 0.95;
         const hopY = Math.sin(t * Math.PI * 2) * 0.24;
-        dep.group.position.set(dep.x, Math.max(0, hopY), dep.z);
-        dep.group.scale.setScalar(Math.max(0.05, 1 - t * 0.45));
+        const depScale = Math.max(0.05, 1 - t * 0.45);
+        const depSpriteActive = Boolean(dep.hybridSprite?.isSpriteActive());
+        dep.group.position.set(dep.x, depSpriteActive ? 0 : Math.max(0, hopY), dep.z);
+        dep.group.scale.setScalar(depSpriteActive ? 1 : depScale);
+        dep.hybridSprite?.setFacingDirection((1.45 - 0.95) * Math.SQRT1_2);
+        dep.hybridSprite?.setScaleMultiplier(depScale);
+        dep.hybridSprite?.updateActorMotion({
+          dt,
+          elapsedSec,
+          speed: 1.75,
+          maxSpeed: 2.2,
+        });
       }
     }
 

@@ -1418,7 +1418,7 @@ class JapanHistoryAutomationGame {
     }
 
     // 7. ワールド・縄文・時代2〜4・ボトルネック・通貨・祝福演出・カメラ・HUD 更新
-    this.world.update(dt, this.elapsedSec);
+    this.world.update(dt, this.elapsedSec, this.player.position);
     this.jomonSystem.update(dt, this.elapsedSec);
     this.era234System.update(dt, this.elapsedSec);
     this.wallSystem.update(dt, this.elapsedSec);

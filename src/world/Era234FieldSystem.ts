@@ -46,6 +46,7 @@ interface EraResourceNodeRuntime extends EraResourceNode {
   rippleMesh?: THREE.Mesh;
   bobPart?: THREE.Object3D;
   spinPart?: THREE.Object3D;
+  hybridSprite: HybridSpriteHandle | null;
 }
 
 interface FieldParticle {
@@ -70,6 +71,7 @@ interface VendorCustomerRuntime {
   z: number;
   orderRemaining: number;
   phase: number;
+  hybridSprite: HybridSpriteHandle | null;
 }
 
 interface DepartingBuyerRuntime {
@@ -79,6 +81,7 @@ interface DepartingBuyerRuntime {
   z: number;
   elapsed: number;
   duration: number;
+  hybridSprite: HybridSpriteHandle | null;
 }
 
 interface ShipmentDockRuntime {
@@ -161,6 +164,7 @@ export class Era234FieldSystem {
   private readonly puffs: FieldParticle[] = [];
 
   // 接客・販売カウンター＆待機客
+  private vendorStallSprite: HybridSpriteHandle | null = null;
   private vendorRingMesh: THREE.Mesh | null = null;
   private vendorQueueCoords: readonly [number, number][] = [];
   private readonly vendorCustomers: VendorCustomerRuntime[] = [];
@@ -283,6 +287,8 @@ export class Era234FieldSystem {
 
     const sprite = new THREE.Sprite(mat);
     sprite.renderOrder = 13;
+    // フィールドの文字情報を削減し、施設・ゾーンの常時日本語ラベルを非表示にする
+    sprite.visible = false;
     return sprite;
   }
 
@@ -787,13 +793,14 @@ export class Era234FieldSystem {
 
     const nodeSprite =
       this.assetManager?.attachHybridSprite({
-        parent: visualGroup,
-        fallbackObj: fallbackGroup,
+        parent: rootGroup,
+        fallbackObj: visualGroup,
         era: this.eraId,
         id: `node_${kind}`,
-        width: 1.38,
-        height: 1.38,
-        shadowRadius: 0.46,
+        width: kind === 'mulberry_bush' ? 1.65 : 1.42,
+        height: kind === 'mulberry_bush' ? 1.65 : 1.42,
+        shadowRadius: 0.48,
+        category: kind === 'mulberry_bush' ? 'tree' : 'node',
       }) ?? null;
     if (nodeSprite) this.hybridSprites.push(nodeSprite);
 
@@ -832,6 +839,7 @@ export class Era234FieldSystem {
       rippleMesh,
       bobPart,
       spinPart,
+      hybridSprite: nodeSprite,
     });
   }
 
@@ -1008,10 +1016,12 @@ export class Era234FieldSystem {
         fallbackObj: stallFallback,
         era: this.eraId,
         id: 'edo_sushi',
-        width: 2.25,
-        height: 2.1,
-        shadowRadius: 0.75,
+        width: 2.55,
+        height: 2.4,
+        shadowRadius: 0.85,
+        category: 'building',
       }) ?? null;
+    this.vendorStallSprite = sushiSprite;
     if (sushiSprite) this.hybridSprites.push(sushiSprite);
 
     const sign = this.createPillLabel('🍣 寿司屋台', '#ffe066', 290);
@@ -1258,10 +1268,12 @@ export class Era234FieldSystem {
         fallbackObj: kioskFallback,
         era: this.eraId,
         id: 'meiji_bank',
-        width: 2.35,
-        height: 2.2,
-        shadowRadius: 0.78,
+        width: 2.6,
+        height: 2.45,
+        shadowRadius: 0.88,
+        category: 'building',
       }) ?? null;
+    this.vendorStallSprite = bankSprite;
     if (bankSprite) this.hybridSprites.push(bankSprite);
 
     const sign = this.createPillLabel('🏛️ 中央取引所', '#ffd54f', 320);
@@ -1545,10 +1557,12 @@ export class Era234FieldSystem {
         fallbackObj: streetFallback,
         era: this.eraId,
         id: 'reiwa_vending',
-        width: 2.4,
-        height: 2.15,
-        shadowRadius: 0.78,
+        width: 2.65,
+        height: 2.4,
+        shadowRadius: 0.88,
+        category: 'building',
       }) ?? null;
+    this.vendorStallSprite = vendSprite;
     if (vendSprite) this.hybridSprites.push(vendSprite);
 
     const sign = this.createPillLabel('🥤 自販機ストリート', '#48f0ff', 350);
@@ -1723,11 +1737,13 @@ export class Era234FieldSystem {
         z: c[1],
         orderRemaining: this.nextOrderAmount(),
         phase: i * 1.1,
+        hybridSprite: mesh.hybridSprite,
       });
     }
 
     const dep = this.createEraBuyerMesh(eraStyle, 3);
     dep.group.visible = false;
+    dep.hybridSprite?.setVisible(false);
     this.group.add(dep.group);
     this.departingBuyer = {
       active: false,
@@ -1736,6 +1752,7 @@ export class Era234FieldSystem {
       z: -0.2,
       elapsed: 0,
       duration: 0.48,
+      hybridSprite: dep.hybridSprite,
     };
 
     this.bubbleCanvas = document.createElement('canvas');
@@ -1762,7 +1779,7 @@ export class Era234FieldSystem {
   private createEraBuyerMesh(
     eraStyle: 'edo' | 'meiji' | 'reiwa',
     variant: number
-  ): { group: THREE.Group; bodyPivot: THREE.Group } {
+  ): { group: THREE.Group; bodyPivot: THREE.Group; hybridSprite: HybridSpriteHandle | null } {
     const group = new THREE.Group();
     const bodyPivot = new THREE.Group();
     group.add(bodyPivot);
@@ -1833,17 +1850,18 @@ export class Era234FieldSystem {
 
     const buyerSprite =
       this.assetManager?.attachHybridSprite({
-        parent: bodyPivot,
-        fallbackObj: fallbackGroup,
+        parent: group,
+        fallbackObj: bodyPivot,
         era: this.eraId,
         id: `customer_${variant % 3}`,
         width: 0.95,
         height: 1.15,
         shadowRadius: 0.28,
+        category: 'character',
       }) ?? null;
     if (buyerSprite) this.hybridSprites.push(buyerSprite);
 
-    return { group, bodyPivot };
+    return { group, bodyPivot, hybridSprite: buyerSprite };
   }
 
   private nextOrderAmount(): number {
@@ -2091,6 +2109,7 @@ export class Era234FieldSystem {
     rt.hitTiltX = dx;
     rt.hitTiltZ = dz;
     rt.flashTimer = 0.11;
+    rt.hybridSprite?.triggerImpact(1.1, (dx - dz) * Math.SQRT1_2);
     if (this.flashMat) {
       for (let i = 0; i < rt.bodyMeshes.length; i++) {
         const m = rt.bodyMeshes[i];
@@ -2115,6 +2134,7 @@ export class Era234FieldSystem {
       rt.flashTimer = 0;
       this.restoreNodeMaterials(rt);
       rt.visualGroup.visible = false;
+      rt.hybridSprite?.setVisible(false);
       rt.hpBarGroup.visible = false;
       this.spawnParticles(this.puffs, rt.x, 0.32, rt.z, 8, 0.6, 1.8, 1.2, 2.4, 0.4, 0.62);
       return {
@@ -2188,6 +2208,7 @@ export class Era234FieldSystem {
     rt.flashTimer = 0;
     this.restoreNodeMaterials(rt);
     rt.visualGroup.visible = false;
+    rt.hybridSprite?.setVisible(false);
     rt.hpBarGroup.visible = false;
     this.spawnParticles(this.puffs, rt.x, 0.3, rt.z, 7, 0.5, 1.5, 1.0, 2.0, 0.38, 0.56);
     return true;
@@ -2214,6 +2235,7 @@ export class Era234FieldSystem {
 
     if (front) {
       front.orderRemaining -= 1;
+      this.vendorStallSprite?.triggerImpact(0.35);
       if (front.orderRemaining <= 0) {
         if (this.departingBuyer) {
           this.departingBuyer.active = true;
@@ -2224,6 +2246,8 @@ export class Era234FieldSystem {
           this.departingBuyer.group.rotation.y = Math.PI * 0.35;
           this.departingBuyer.group.scale.setScalar(1);
           this.departingBuyer.group.visible = true;
+          this.departingBuyer.hybridSprite?.setVisible(true);
+          this.departingBuyer.hybridSprite?.setScaleMultiplier(1);
         }
         const rotated = this.vendorCustomers.shift();
         if (rotated) {
@@ -2431,8 +2455,14 @@ export class Era234FieldSystem {
           n.popScale = 0.08;
           n.hpFillMesh.scale.x = 1;
           n.hpBarGroup.visible = false;
-          n.visualGroup.visible = true;
+          if (n.hybridSprite) {
+            n.hybridSprite.setVisible(true);
+            n.hybridSprite.setScaleMultiplier(n.popScale);
+          } else {
+            n.visualGroup.visible = true;
+          }
         } else {
+          n.hybridSprite?.setVisible(false);
           continue;
         }
       }
@@ -2449,7 +2479,9 @@ export class Era234FieldSystem {
         n.popScale = Math.min(1, n.popScale + dt * 4.8);
       }
       n.visualGroup.scale.setScalar(n.popScale);
+      n.hybridSprite?.setScaleMultiplier(n.popScale);
 
+      const prevHitTimer = n.hitShakeTimer;
       if (n.hitShakeTimer > 0) {
         n.hitShakeTimer = Math.max(0, n.hitShakeTimer - dt);
         const env = n.hitShakeTimer / 0.22;
@@ -2459,6 +2491,17 @@ export class Era234FieldSystem {
       } else {
         n.visualGroup.rotation.x = 0;
         n.visualGroup.rotation.z = 0;
+      }
+
+      if (n.kind === 'mulberry_bush') {
+        n.hybridSprite?.updateTreeMotion(
+          dt,
+          elapsedSec,
+          n.animPhase,
+          prevHitTimer > 0 ? prevHitTimer / 0.22 : 0
+        );
+      } else {
+        n.hybridSprite?.updateStationPulse(dt, elapsedSec, false);
       }
 
       if (n.rippleMesh) {
@@ -2501,7 +2544,8 @@ export class Era234FieldSystem {
       this.itemPool.endFrame();
     }
 
-    // 4. 接客スポットリング＆待機客アニメーション
+    // 4. 接客スポットリング・販売店リアクション＆待機客アニメーション
+    this.vendorStallSprite?.updateStationPulse(dt, elapsedSec, false);
     if (this.vendorRingMesh) {
       const pulse = 1 + Math.sin(elapsedSec * 4.2) * 0.06;
       this.vendorRingMesh.scale.set(pulse, 1, pulse);
@@ -2516,8 +2560,11 @@ export class Era234FieldSystem {
       const dx = slot[0] - c.x;
       const dz = slot[1] - c.z;
       const dist = Math.hypot(dx, dz);
-      c.x += dx * lerpRate;
-      c.z += dz * lerpRate;
+      const stepX = dx * lerpRate;
+      const stepZ = dz * lerpRate;
+      c.x += stepX;
+      c.z += stepZ;
+      const moveSpeed = dt > 1e-5 ? Math.hypot(stepX, stepZ) / dt : 0;
 
       const bounce =
         dist > 0.04
@@ -2531,7 +2578,14 @@ export class Era234FieldSystem {
       const lookZ = (prevSlot ? prevSlot[1] : 0) - c.z;
       if (Math.hypot(lookX, lookZ) > 0.05) {
         c.group.rotation.y = Math.atan2(lookX, lookZ);
+        c.hybridSprite?.setFacingDirection((lookX - lookZ) * Math.SQRT1_2);
       }
+      c.hybridSprite?.updateActorMotion({
+        dt,
+        elapsedSec,
+        speed: moveSpeed,
+        maxSpeed: 2.6,
+      });
     }
 
     if (this.departingBuyer && this.departingBuyer.active) {
@@ -2541,12 +2595,23 @@ export class Era234FieldSystem {
       if (t >= 1) {
         dep.active = false;
         dep.group.visible = false;
+        dep.hybridSprite?.setVisible(false);
       } else {
         dep.x += dt * 1.5;
         dep.z += dt * 0.95;
         const hopY = Math.sin(t * Math.PI * 2) * 0.24;
-        dep.group.position.set(dep.x, Math.max(0, hopY), dep.z);
-        dep.group.scale.setScalar(Math.max(0.05, 1 - t * 0.45));
+        const depScale = Math.max(0.05, 1 - t * 0.45);
+        const depSpriteActive = Boolean(dep.hybridSprite?.isSpriteActive());
+        dep.group.position.set(dep.x, depSpriteActive ? 0 : Math.max(0, hopY), dep.z);
+        dep.group.scale.setScalar(depSpriteActive ? 1 : depScale);
+        dep.hybridSprite?.setFacingDirection((1.5 - 0.95) * Math.SQRT1_2);
+        dep.hybridSprite?.setScaleMultiplier(depScale);
+        dep.hybridSprite?.updateActorMotion({
+          dt,
+          elapsedSec,
+          speed: 1.75,
+          maxSpeed: 2.2,
+        });
       }
     }
 
@@ -2574,6 +2639,12 @@ export class Era234FieldSystem {
       const idleBob = this.eraId === 'edo' ? Math.sin(elapsedSec * 2.1) * 0.05 : 0;
       dock.vehicleGroup.position.set(dock.vehicleHomeX, dock.vehicleHomeY + idleBob, dock.vehicleHomeZ);
       dock.vehicleGroup.rotation.set(0, 0, 0);
+      dock.vehicleSprite?.updateActorMotion({
+        dt,
+        elapsedSec,
+        speed: 0,
+        maxSpeed: 8.0,
+      });
       return;
     }
 
@@ -2676,9 +2747,17 @@ export class Era234FieldSystem {
 
     const mvX = dock.vehicleGroup.position.x - prevX;
     const mvZ = dock.vehicleGroup.position.z - prevZ;
-    if (Math.hypot(mvX, mvZ) > 0.001) {
+    const mvDist = Math.hypot(mvX, mvZ);
+    if (mvDist > 0.001) {
       dock.vehicleSprite?.setFacingDirection((mvX - mvZ) * Math.SQRT1_2);
     }
+    const vehSpeed = dt > 1e-5 ? Math.min(mvDist / dt, 10.0) : 0;
+    dock.vehicleSprite?.updateActorMotion({
+      dt,
+      elapsedSec,
+      speed: vehSpeed * 0.22,
+      maxSpeed: 8.0,
+    });
   }
 
   public dispose(): void {

@@ -92,6 +92,7 @@ export class CurrencySystem {
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
   private readonly ownedMaterials: THREE.Material[] = [];
   private readonly hybridSprite: HybridSpriteHandle | null = null;
+  private spriteScaleSmooth = 0.86;
 
   constructor(
     palette: ToonMaterialPalette,
@@ -171,6 +172,8 @@ export class CurrencySystem {
       });
       if (this.hybridSprite !== null) {
         this.hybridSprite.group.position.set(this.towerCenter.x, 0, this.towerCenter.z);
+        this.spriteScaleSmooth = 0.86 + Math.min(1, this.towerCount / 36) * 0.30;
+        this.hybridSprite.setScaleMultiplier(this.spriteScaleSmooth);
         this.hybridSprite.setVisible(this.towerCount > 0);
       }
     }
@@ -198,6 +201,7 @@ export class CurrencySystem {
     const from = Math.min(prev, this.maxTowerInstances);
     const to = Math.min(this.towerCount, this.maxTowerInstances);
     for (let i = from; i < to; i++) this.balePopTimers[i] = 0.001;
+    this.hybridSprite?.triggerImpact(0.55);
   }
 
   /** タワー最上段から最大 n 個まとめて取り出す（マグネット回収用）。実際に取り出した数を返す */
@@ -213,6 +217,7 @@ export class CurrencySystem {
       this.towerCenter.z + (Math.floor(inLayer / 3) - 1) * 0.36
     );
     this.towerCount -= take;
+    this.hybridSprite?.triggerImpact(0.55);
     return take;
   }
 
@@ -301,7 +306,17 @@ export class CurrencySystem {
       this.redrawTowerBadge(this.towerCount);
     }
     this.towerBadgeSprite.visible = this.towerCount > 0;
-    this.hybridSprite?.setVisible(this.towerCount > 0);
+    if (this.hybridSprite !== null) {
+      const targetScale = 0.86 + Math.min(1, this.towerCount / 36) * 0.30;
+      this.spriteScaleSmooth = THREE.MathUtils.lerp(
+        this.spriteScaleSmooth,
+        targetScale,
+        1 - Math.exp(-10 * dt)
+      );
+      this.hybridSprite.setScaleMultiplier(this.spriteScaleSmooth);
+      this.hybridSprite.updateStationPulse(dt, elapsedSec, false);
+      this.hybridSprite.setVisible(this.towerCount > 0);
+    }
     if (this.towerCount > 0) {
       const topLayer = Math.floor((visibleTower - 1) / 9) + 1;
       this.towerBadgeSprite.position.set(

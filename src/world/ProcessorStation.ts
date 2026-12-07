@@ -55,6 +55,7 @@ interface StationParticle {
 }
 
 const PARTICLE_COUNT = 12;
+const SMOKE_COUNT = 10;
 
 /**
  * 入力アイテムを加工して出力アイテムを積み上げる汎用3D加工ステーション。
@@ -130,10 +131,13 @@ export class ProcessorStation {
   private genericWorkArm: THREE.Group | null = null;
   private genericActiveItem: THREE.Mesh | null = null;
 
-  // --- 加工中パーティクル（焚き火の火の粉／製材の木くず） ---
+  // --- 加工中パーティクル（焚き火の火の粉／製材の木くず＋立ち昇る白い煙・湯気） ---
   private particleMesh!: THREE.InstancedMesh;
   private readonly particles: StationParticle[] = [];
   private particleSpawnTimer = 0;
+  private smokeMesh!: THREE.InstancedMesh;
+  private readonly smokeParticles: StationParticle[] = [];
+  private smokeSpawnTimer = 0;
   private particleSeed = 1;
 
   // --- 毎フレーム使い回すスクラッチ領域（GCスパイク防止） ---
@@ -226,6 +230,8 @@ export class ProcessorStation {
 
     const sprite = new THREE.Sprite(mat);
     sprite.renderOrder = 12;
+    // フィールドの視認性を優先し、投入・受取の常時テキストラベルは非表示にする
+    sprite.visible = false;
     return sprite;
   }
 
@@ -455,14 +461,18 @@ export class ProcessorStation {
     }
 
     if (this.eraId && this.assetManager) {
+      const isLargeJomonStation =
+        this.config.visualKind === 'campfire' || this.config.visualKind === 'sawmill';
+      const spriteSize = isLargeJomonStation ? 2.35 : 2.25;
       this.hybridSprite = this.assetManager.attachHybridSprite({
         parent: root,
         fallbackObj: fallbackGroup,
         era: this.eraId,
         id: `station_${this.config.visualKind}`,
-        width: 2.15,
-        height: 2.15,
-        shadowRadius: 0.78,
+        width: spriteSize,
+        height: spriteSize,
+        shadowRadius: 0.88,
+        category: 'station',
       });
     }
   }
@@ -1159,10 +1169,10 @@ export class ProcessorStation {
       tex.needsUpdate = true;
     }
 
-    this.recipeBadgeBaseY = stationPos.y + 2.35;
+    this.recipeBadgeBaseY = stationPos.y + 2.25;
     this.recipeBadgeSprite = new THREE.Sprite(mat);
     this.recipeBadgeSprite.renderOrder = 14;
-    this.recipeBadgeSprite.scale.set(isDual ? 2.48 : 2.08, 0.56, 1);
+    this.recipeBadgeSprite.scale.set(isDual ? 1.85 : 1.52, 0.42, 1);
     this.recipeBadgeSprite.position.set(stationPos.x, this.recipeBadgeBaseY, stationPos.z);
     this.group.add(this.recipeBadgeSprite);
   }
@@ -1183,6 +1193,7 @@ export class ProcessorStation {
     const mat = this.basic(ptKey, { color: ptColor });
     this.particleMesh = new THREE.InstancedMesh(geo, mat, PARTICLE_COUNT);
     this.particleMesh.frustumCulled = false;
+    this.particleMesh.renderOrder = 6;
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       this.particles.push({
         active: false,
@@ -1201,6 +1212,36 @@ export class ProcessorStation {
     this.particleMesh.instanceMatrix.needsUpdate = true;
     this.group.add(this.particleMesh);
     this.instancedMeshes.push(this.particleMesh);
+
+    // 2Dステーションスプライト手前で立ち昇る柔らかい白煙・湯気プール（ゼロ割り当て）
+    const smokeGeo = this.trackGeo(new THREE.SphereGeometry(0.14, 8, 6));
+    const smokeMat = this.basic('station_smoke', {
+      color: 0xf8fbff,
+      transparent: true,
+      opacity: 0.46,
+      depthWrite: false,
+    });
+    this.smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, SMOKE_COUNT);
+    this.smokeMesh.frustumCulled = false;
+    this.smokeMesh.renderOrder = 6;
+    for (let i = 0; i < SMOKE_COUNT; i++) {
+      this.smokeParticles.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        maxAge: 0.95,
+        scale: 1,
+      });
+      this.smokeMesh.setMatrixAt(i, this.hiddenMatrix);
+    }
+    this.smokeMesh.instanceMatrix.needsUpdate = true;
+    this.group.add(this.smokeMesh);
+    this.instancedMeshes.push(this.smokeMesh);
   }
 
   private nextRand(): number {
@@ -1214,9 +1255,10 @@ export class ProcessorStation {
       if (!p || p.active) continue;
       p.active = true;
       p.age = 0;
-      const sx = this.config.stationPos.x;
+      // 2Dステーションスプライトよりカメラ手前側へ少しオフセットして視認性を確保
+      const sx = this.config.stationPos.x + 0.32;
       const sy = this.config.stationPos.y;
-      const sz = this.config.stationPos.z;
+      const sz = this.config.stationPos.z + 0.32;
       const rx = (this.nextRand() - 0.5) * 0.34;
       const rz = (this.nextRand() - 0.5) * 0.34;
 
@@ -1238,6 +1280,28 @@ export class ProcessorStation {
         p.maxAge = 0.55 + this.nextRand() * 0.25;
       }
       p.scale = 0.75 + this.nextRand() * 0.55;
+      return;
+    }
+  }
+
+  /** ステーション手前側から立ち昇る柔らかい白煙・湯気パーティクルを1粒発生 */
+  private spawnSmokeParticle(): void {
+    for (let i = 0; i < SMOKE_COUNT; i++) {
+      const p = this.smokeParticles[i];
+      if (!p || p.active) continue;
+      p.active = true;
+      p.age = 0;
+      const sx = this.config.stationPos.x + 0.36;
+      const sy = this.config.stationPos.y + 0.72;
+      const sz = this.config.stationPos.z + 0.36;
+      p.x = sx + (this.nextRand() - 0.5) * 0.28;
+      p.y = sy + this.nextRand() * 0.14;
+      p.z = sz + (this.nextRand() - 0.5) * 0.28;
+      p.vx = (this.nextRand() - 0.5) * 0.22;
+      p.vy = (this.processing ? 0.88 : 0.58) + this.nextRand() * 0.32;
+      p.vz = (this.nextRand() - 0.5) * 0.22;
+      p.maxAge = 0.85 + this.nextRand() * 0.4;
+      p.scale = (this.processing ? 0.9 : 0.64) + this.nextRand() * 0.36;
       return;
     }
   }
@@ -1577,7 +1641,14 @@ export class ProcessorStation {
       }
     }
 
-    // 4. 加工パーティクル更新（ゼロ割り当て）
+    // 3.5. 2Dハイブリッドスプライトの稼働パルス演出（焚き火は常時ゆらぎ）
+    this.hybridSprite?.updateStationPulse(
+      dt,
+      elapsedSec,
+      this.processing || this.config.visualKind === 'campfire'
+    );
+
+    // 4. 加工パーティクル＆立ち昇る白煙・湯気更新（ゼロ割り当て）
     if (this.processing) {
       this.particleSpawnTimer += dt;
       while (this.particleSpawnTimer >= 0.075) {
@@ -1619,6 +1690,50 @@ export class ProcessorStation {
     }
     if (anyParticle || this.processing) {
       this.particleMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // 焚き火は常時（調理中は強め）、その他の加工機は稼働中のみ白煙・湯気を立ち昇らせる
+    const isCampfire = this.config.visualKind === 'campfire';
+    const shouldEmitSmoke = isCampfire || this.processing;
+    if (shouldEmitSmoke) {
+      const smokeInterval = isCampfire ? (this.processing ? 0.14 : 0.3) : 0.18;
+      this.smokeSpawnTimer += dt;
+      while (this.smokeSpawnTimer >= smokeInterval) {
+        this.smokeSpawnTimer -= smokeInterval;
+        this.spawnSmokeParticle();
+      }
+    } else {
+      this.smokeSpawnTimer = 0;
+    }
+
+    let anySmoke = false;
+    for (let i = 0; i < SMOKE_COUNT; i++) {
+      const s = this.smokeParticles[i];
+      if (!s) continue;
+      if (!s.active) {
+        this.smokeMesh.setMatrixAt(i, this.hiddenMatrix);
+        continue;
+      }
+      anySmoke = true;
+      s.age += dt;
+      if (s.age >= s.maxAge) {
+        s.active = false;
+        this.smokeMesh.setMatrixAt(i, this.hiddenMatrix);
+        continue;
+      }
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.z += s.vz * dt;
+      const t = s.age / s.maxAge;
+      const sc = s.scale * (0.45 + Math.sin(t * Math.PI) * 1.15) * (1 - t * 0.28);
+      this.scratchObj.position.set(s.x, s.y, s.z);
+      this.scratchObj.rotation.set(0, 0, 0);
+      this.scratchObj.scale.setScalar(Math.max(0.01, sc));
+      this.scratchObj.updateMatrix();
+      this.smokeMesh.setMatrixAt(i, this.scratchObj.matrix);
+    }
+    if (anySmoke || shouldEmitSmoke) {
+      this.smokeMesh.instanceMatrix.needsUpdate = true;
     }
 
     // 5. 入力スタック（2×2グリッド）、第2入力スタック、出力スタック（outputCols×outputRows）をプールへ登録

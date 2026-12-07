@@ -29,7 +29,7 @@ interface FloatingTextSlot {
 const PILLAR_DURATION = 0.95;
 const TEXT_DURATION = 1.15;
 const SPARKLE_COUNT = 36;
-const TEXT_POOL_SIZE = 4;
+const TEXT_POOL_SIZE = 3;
 
 /**
  * キャラ＆スタッフのレベルアップ時にプレイヤー周辺へ出現する3D祝福演出システム：

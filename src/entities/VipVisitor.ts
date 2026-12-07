@@ -28,6 +28,7 @@ export class VipVisitor {
   private readonly ownedMaterials: THREE.Material[] = [];
   private readonly ownedTextures: THREE.Texture[] = [];
   private readonly hybridSprite: HybridSpriteHandle | null = null;
+  private fallbackShadowMesh: THREE.Mesh | null = null;
 
   private active = false;
   private spawnTimer = 0;
@@ -91,6 +92,7 @@ export class VipVisitor {
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
     shadowMesh.position.y = 0.02;
+    this.fallbackShadowMesh = shadowMesh;
     this.group.add(shadowMesh);
 
     const addPart = (
@@ -279,7 +281,7 @@ export class VipVisitor {
     this.spawnTimer = 0;
     this.group.visible = true;
     this.bodyPivot.scale.setScalar(0.01);
-    this.hybridSprite?.group.scale.setScalar(0.01);
+    this.hybridSprite?.setScaleMultiplier(0.01);
     this.auraGroup.scale.setScalar(0.01);
     this.bubbleSprite.scale.set(0.01, 0.01, 1);
   }
@@ -353,9 +355,13 @@ export class VipVisitor {
 
     this.bodyPivot.scale.setScalar(springScale);
     this.bodyPivot.position.y = Math.sin(elapsedSec * 3.0) * 0.035;
+    if (this.fallbackShadowMesh !== null) {
+      this.fallbackShadowMesh.visible = !(this.hybridSprite?.isSpriteActive() ?? false);
+    }
     if (this.hybridSprite !== null) {
-      this.hybridSprite.group.scale.setScalar(springScale);
-      this.hybridSprite.group.position.y = Math.sin(elapsedSec * 3.0) * 0.035;
+      this.hybridSprite.group.position.y = 0;
+      this.hybridSprite.setScaleMultiplier(springScale);
+      this.hybridSprite.updateActorMotion({ dt, elapsedSec, speed: 0 });
     }
 
     // 手を振って呼びかける待機モーション

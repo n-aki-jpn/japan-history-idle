@@ -71,6 +71,8 @@ export class HudController {
   private currencyPopTimer: number | null = null;
   private carryPopTimer: number | null = null;
   private triviaHideTimer: number | null = null;
+  private readonly triviaQueue: string[] = [];
+  private activeTriviaText: string | null = null;
 
   private readonly rowButtons = new Map<string, { btn: HTMLButtonElement; cost: number; maxed: boolean }>();
 
@@ -334,9 +336,7 @@ export class HudController {
       this.upgradeDot.hidden = !hasAffordable;
       this.upgradeDot.textContent = String(affordableUpgrades);
       this.upgradeButton.classList.toggle('has-affordable', hasAffordable);
-      this.upgradeHint.textContent = hasAffordable
-        ? `強化可能 ${affordableUpgrades}件！`
-        : 'キャラ＆施設を強化';
+      this.upgradeHint.textContent = hasAffordable ? `強化 ${affordableUpgrades}件` : 'LvUP';
     }
 
     // 偉人バフチップ
@@ -384,8 +384,26 @@ export class HudController {
     }
   }
 
-  /** 解放時の1行豆知識トーストを5.5秒間表示（操作は一切ブロックしない） */
+  /** 解放時の豆知識トーストを排他キューで1件ずつ4秒間表示（操作は一切ブロックしない） */
   public showTriviaToast(text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (this.activeTriviaText === trimmed || this.triviaQueue.includes(trimmed)) {
+      return;
+    }
+    if (this.activeTriviaText !== null) {
+      // キューが溜まりすぎないよう最大2件まで保持
+      if (this.triviaQueue.length >= 2) {
+        this.triviaQueue.shift();
+      }
+      this.triviaQueue.push(trimmed);
+      return;
+    }
+    this.presentTriviaToast(trimmed);
+  }
+
+  private presentTriviaToast(text: string): void {
+    this.activeTriviaText = text;
     this.triviaToastText.textContent = text;
     this.triviaToast.hidden = false;
     this.triviaToast.style.animation = 'none';
@@ -398,7 +416,12 @@ export class HudController {
     this.triviaHideTimer = window.setTimeout(() => {
       this.triviaToast.hidden = true;
       this.triviaHideTimer = null;
-    }, 5500);
+      this.activeTriviaText = null;
+      const next = this.triviaQueue.shift();
+      if (next) {
+        this.presentTriviaToast(next);
+      }
+    }, 4000);
   }
 
   private triggerPillPop(el: HTMLElement, kind: 'currency' | 'carry'): void {

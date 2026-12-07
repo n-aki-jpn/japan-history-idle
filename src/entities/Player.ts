@@ -9,7 +9,14 @@ import {
 } from '../data/upgrades';
 import type { EraConfig, ItemId } from '../types/game';
 import { MultiItemInstancedPool } from '../world/ItemStackRenderer';
-import { createToolRig, ToolActionController, type ToolActionKind, type ToolRig } from '../world/ToolAction';
+import {
+  createSlashEffectRig,
+  createToolRig,
+  ToolActionController,
+  type SlashEffectRig,
+  type ToolActionKind,
+  type ToolRig,
+} from '../world/ToolAction';
 
 /** プレイヤーが背中に背負う荷物の1スロット */
 export interface CarriedCargoEntry {
@@ -81,10 +88,16 @@ export class PlayerController {
   private readonly dummyObj = new THREE.Object3D();
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
   private readonly toolRig: ToolRig;
+  private readonly spriteToolPivot = new THREE.Group();
+  private readonly spriteToolArmPivot = new THREE.Group();
+  private readonly spriteToolRig: ToolRig;
+  private readonly slashEffect: SlashEffectRig;
   private readonly toolAction = new ToolActionController();
   private readonly hybridSprite: HybridSpriteHandle | null = null;
+  private fallbackShadowMesh: THREE.Mesh | null = null;
   private pendingHitKind: ToolActionKind | null = null;
   private toolTargetDist = 1.5;
+  private animElapsed = 0;
 
   constructor(palette: ToonMaterialPalette, era: EraConfig, assetManager?: AssetManager) {
     this.buildChibiCharacter(palette, era);
@@ -100,6 +113,18 @@ export class PlayerController {
       }) ?? null;
     this.toolRig = createToolRig(palette, (g) => this.geo(g));
     this.rightArm.add(this.toolRig.root);
+
+    // 2Dスプライト表示中も手前に見える専用ツールリグと斬撃VFXを group 直下へ配置
+    this.spriteToolRig = createToolRig(palette, (g) => this.geo(g));
+    this.spriteToolPivot.position.set(0.26, 0.52, 0.26);
+    this.spriteToolPivot.scale.setScalar(1.32);
+    this.spriteToolPivot.visible = false;
+    this.spriteToolArmPivot.add(this.spriteToolRig.root);
+    this.spriteToolPivot.add(this.spriteToolArmPivot);
+    this.group.add(this.spriteToolPivot);
+
+    this.slashEffect = createSlashEffectRig();
+    this.group.add(this.slashEffect.root);
 
     this.cargoPool = new MultiItemInstancedPool(palette, this.maxVisualStack, era.cargoColor, true);
     this.cargoGroup = this.cargoPool.group;
@@ -160,6 +185,7 @@ export class PlayerController {
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
     shadowMesh.position.y = 0.02;
+    this.fallbackShadowMesh = shadowMesh;
     this.group.add(shadowMesh);
     this.group.add(this.bodyPivot);
 
@@ -393,6 +419,8 @@ export class PlayerController {
     moveMagnitude: number,
     clampPosition: (prevX: number, prevZ: number, nextX: number, nextZ: number, out: THREE.Vector3) => void
   ): void {
+    this.animElapsed += dt;
+
     const targetVx = moveWorldX * this.moveSpeed;
     const targetVz = moveWorldZ * this.moveSpeed;
 
@@ -419,11 +447,6 @@ export class PlayerController {
     }
 
     const actualSpeed = Math.hypot(this.velX, this.velZ);
-    // 2Dハイブリッドスプライトの左右向き反転（画面水平成分でゼロGC更新）
-    if (this.hybridSprite !== null) {
-      const screenDirX = (this.velX - this.velZ) * Math.SQRT1_2;
-      this.hybridSprite.setFacingDirection(screenDirX);
-    }
     const relax = 1 - Math.exp(-12 * dt);
     if (moveMagnitude > 0.05 && actualSpeed > 0.15) {
       if (!(pose.active && pose.desiredFacingAngle !== null && moveMagnitude <= 0.35)) {
@@ -478,6 +501,54 @@ export class PlayerController {
       this.bodyPivot.rotation.y = this.facingAngle;
     }
 
+    // 2Dハイブリッドスプライトのモーション・向き反転・前面ツール＆斬撃VFX更新
+    const lungeAngle = pose.desiredFacingAngle ?? this.facingAngle;
+    const lungeDirScreenX = (Math.sin(lungeAngle) - Math.cos(lungeAngle)) * Math.SQRT1_2;
+    const spriteActive = this.hybridSprite?.isSpriteActive() ?? false;
+    if (this.fallbackShadowMesh !== null) {
+      this.fallbackShadowMesh.visible = !spriteActive;
+    }
+
+    if (this.hybridSprite !== null) {
+      const screenDirX = (this.velX - this.velZ) * Math.SQRT1_2;
+      if (!pose.active && actualSpeed > 0.15) {
+        this.hybridSprite.setFacingDirection(screenDirX);
+      }
+      if (spriteActive) {
+        this.hybridSprite.updateActorMotion({
+          dt,
+          elapsedSec: this.animElapsed,
+          speed: actualSpeed,
+          maxSpeed: this.moveSpeed,
+          lungePhase: pose.active ? this.toolAction.getPhase() : -1,
+          lungeDirScreenX,
+        });
+        if (pose.hitTriggered) {
+          this.hybridSprite.triggerImpact(0.7, lungeDirScreenX);
+        }
+      }
+    }
+
+    if (spriteActive && pose.visibleTool !== 'none') {
+      this.spriteToolPivot.visible = true;
+      this.spriteToolPivot.position.set(0.26, 0.52, 0.26);
+      this.spriteToolPivot.rotation.y = this.facingAngle + (pose.active ? pose.torsoTwistY : 0);
+      this.spriteToolArmPivot.rotation.x = pose.active ? pose.rightArmRotX : -0.45;
+      this.spriteToolArmPivot.rotation.z = pose.active ? pose.rightArmRotZ : -0.12;
+      this.spriteToolRig.setVisibleTool(pose.visibleTool);
+      this.spriteToolRig.setThrustOffset(pose.toolOffsetZ);
+      if (pose.visibleTool === 'laser_beam') {
+        this.spriteToolRig.setBeamLength(this.toolTargetDist);
+      }
+    } else {
+      this.spriteToolPivot.visible = false;
+    }
+
+    if (pose.hitTriggered) {
+      this.slashEffect.trigger(this.facingAngle);
+    }
+    this.slashEffect.update(dt);
+
     // 二次アニメーション（バネ減衰系）
     const stiffness = 62;
     const damping = 9.2;
@@ -490,8 +561,8 @@ export class PlayerController {
 
     this.updateCargoStackMatrices();
 
-    // ダッシュ時の足元土埃＆移動速度Lv2+でのきらめき放出
-    if (actualSpeed > 1.2 && moveMagnitude > 0.25) {
+    // 歩行・ダッシュ時の足元土埃＆移動速度Lv2+でのきらめき放出（Lv1から視認できる閾値）
+    if (actualSpeed > 0.55 && moveMagnitude > 0.14) {
       const lvl = this.currentSpeedLevel;
       const moveFactor = Math.min(1.4, 0.4 + moveMagnitude * 0.9);
       const dustRate = (9 + (lvl - 1) * 3.5) * moveFactor;
@@ -701,6 +772,7 @@ export class PlayerController {
 
   public dispose(): void {
     this.hybridSprite?.dispose();
+    this.slashEffect.dispose();
     for (const geo of this.ownedGeometries) geo.dispose();
     this.ownedGeometries.length = 0;
     this.dustMesh.dispose();

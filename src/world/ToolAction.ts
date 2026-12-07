@@ -321,6 +321,133 @@ export function createToolRig(
   };
 }
 
+/** ツールアクションのヒット瞬間に前面へ閃く斬撃・衝撃エフェクトリグ（ゼロGC） */
+export interface SlashEffectRig {
+  root: THREE.Group;
+  trigger: (facingAngle: number, colorHex?: number) => void;
+  update: (dt: number) => void;
+  dispose: () => void;
+}
+
+/**
+ * 2Dスプライトおよび3Dキャラの手前（renderOrder=9, depthTest=false）に
+ * 鮮やかな三日月スラッシュ＋白金ヒットバーストを描画する軽量エフェクトリグを生成する。
+ */
+export function createSlashEffectRig(): SlashEffectRig {
+  const root = new THREE.Group();
+  root.visible = false;
+
+  const arcPivot = new THREE.Group();
+  arcPivot.position.set(0, 0.68, 0.26);
+  arcPivot.rotation.set(0.24, 0, -0.22);
+  root.add(arcPivot);
+
+  const arcGeo = new THREE.RingGeometry(0.32, 0.56, 16, 1, -Math.PI * 0.42, Math.PI * 0.84);
+  arcGeo.rotateX(-Math.PI / 2);
+  arcGeo.rotateY(-Math.PI / 2);
+  const arcMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const arcMesh = new THREE.Mesh(arcGeo, arcMat);
+  arcMesh.renderOrder = 9;
+  arcPivot.add(arcMesh);
+
+  const burstGroup = new THREE.Group();
+  burstGroup.position.set(0, 0.70, 0.68);
+  root.add(burstGroup);
+
+  const burstMat = new THREE.MeshBasicMaterial({
+    color: 0xfff2b2,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    depthWrite: false,
+  });
+
+  const coreGeo = new THREE.OctahedronGeometry(0.11, 0);
+  const coreMesh = new THREE.Mesh(coreGeo, burstMat);
+  coreMesh.renderOrder = 9;
+  burstGroup.add(coreMesh);
+
+  const rayGeo = new THREE.PlaneGeometry(0.46, 0.085);
+  const rayA = new THREE.Mesh(rayGeo, burstMat);
+  rayA.renderOrder = 9;
+  const rayB = new THREE.Mesh(rayGeo, burstMat);
+  rayB.rotation.z = Math.PI * 0.5;
+  rayB.renderOrder = 9;
+  const rayC = new THREE.Mesh(rayGeo, burstMat);
+  rayC.rotation.y = Math.PI * 0.5;
+  rayC.rotation.z = Math.PI * 0.25;
+  rayC.renderOrder = 9;
+  burstGroup.add(rayA, rayB, rayC);
+
+  const SLASH_DURATION = 0.17;
+  let active = false;
+  let elapsed = 0;
+
+  const trigger = (facingAngle: number, colorHex = 0xffffff): void => {
+    active = true;
+    elapsed = 0;
+    root.visible = true;
+    root.rotation.y = facingAngle;
+    arcMat.color.setHex(colorHex);
+    arcMat.opacity = 0.96;
+    burstMat.opacity = 1.0;
+    arcPivot.scale.setScalar(0.65);
+    arcPivot.rotation.y = -0.45;
+    burstGroup.scale.setScalar(0.6);
+    burstGroup.rotation.z = (facingAngle * 1.7) % Math.PI;
+  };
+
+  const update = (dt: number): void => {
+    if (!active) return;
+    elapsed += dt;
+    const t = elapsed / SLASH_DURATION;
+    if (t >= 1) {
+      active = false;
+      root.visible = false;
+      arcMat.opacity = 0;
+      burstMat.opacity = 0;
+      return;
+    }
+
+    const ease = 1 - (1 - t) * (1 - t);
+    const arcScale = 0.65 + ease * 0.70;
+    arcPivot.scale.setScalar(arcScale);
+    arcPivot.rotation.y = -0.45 + ease * 0.95;
+    arcMat.opacity = (1 - t) * (1 - t * 0.35) * 0.96;
+
+    const burstScale = t < 0.35 ? 0.6 + (t / 0.35) * 0.72 : 1.32 - ((t - 0.35) / 0.65) * 0.85;
+    burstGroup.scale.setScalar(Math.max(0.05, burstScale));
+    burstGroup.rotation.z += dt * 7.5;
+    burstMat.opacity = Math.max(0, 1 - t * 1.12);
+  };
+
+  const dispose = (): void => {
+    active = false;
+    root.visible = false;
+    arcGeo.dispose();
+    coreGeo.dispose();
+    rayGeo.dispose();
+    arcMat.dispose();
+    burstMat.dispose();
+    root.clear();
+  };
+
+  return {
+    root,
+    trigger,
+    update,
+    dispose,
+  };
+}
+
 /**
  * 伐採・狩猟・採掘・釣り・収穫・レーザー採掘などのツールアクションの周期アニメーションと
  * ヒットタイミング判定をゼロアロケーションで制御するコントローラ。
@@ -376,6 +503,11 @@ export class ToolActionController {
 
   public getActiveKind(): ToolActionKind {
     return this.activeKind;
+  }
+
+  /** 現在のツールアクション進行位相（0..1）。非アクティブ時は -1 を返す */
+  public getPhase(): number {
+    return this.activeKind !== 'none' ? this.phase : -1;
   }
 
   /** ツールスイング速度倍率を設定（0.5〜3.0 にクランプ） */

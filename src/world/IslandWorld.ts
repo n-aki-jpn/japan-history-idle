@@ -47,6 +47,7 @@ export interface ExpansionPadRuntime {
   badgeCanvas: HTMLCanvasElement;
   badgeTexture: THREE.CanvasTexture;
   badgeSprite: THREE.Sprite;
+  compactLockMode: boolean;
   unlockedTileGroup: THREE.Group | null;
   unlockedLabel: LabelHandle | null;
   bounceProgress: number; // 0..1（ボコンッ！とせり上がる演出）
@@ -205,6 +206,7 @@ export class IslandWorld {
       era,
       assetManager,
       hybridSprites: [],
+      animatedTrees: [],
       geoCache: new Map(),
       geometries: [],
       materials: [],
@@ -968,6 +970,7 @@ export class IslandWorld {
         badgeCanvas,
         badgeTexture,
         badgeSprite,
+        compactLockMode: true,
         unlockedTileGroup: null,
         unlockedLabel: null,
         bounceProgress: 0,
@@ -1316,24 +1319,79 @@ export class IslandWorld {
     const h = pad.badgeCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    const cardX = 12;
-    const cardY = 8;
-    const cardW = w - 24;
-    const cardH = h - 38;
-    const cardBottom = cardY + cardH;
-    const radius = 34;
+    // 遠い未解放パッドは小さな鍵アイコンバッジのみ表示して視界の重なりを防ぐ
+    if (pad.compactLockMode) {
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const r = 74;
+      ctx.save();
+      ctx.shadowColor = 'rgba(32, 18, 6, 0.34)';
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 4;
+      const bgGrad = ctx.createLinearGradient(0, cy - r, 0, cy + r);
+      bgGrad.addColorStop(0, '#fffdf6');
+      bgGrad.addColorStop(1, '#ffeec8');
+      ctx.fillStyle = bgGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
 
-    // 吹き出し本体＋下向き三角形ポインターの結合パス
-    const traceSpeechBubble = (): void => {
+      ctx.strokeStyle = '#b86b24';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.font = '900 72px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#4a2810';
+      ctx.fillText('🔒', cx, cy + 4);
+
+      pad.badgeSprite.scale.set(1.05, 0.48 * (h / (w * 0.48)), 1);
+      pad.badgeSprite.position.set(0, 0.85, 0);
+      pad.badgeTexture.needsUpdate = true;
+      return;
+    }
+
+    // 近接時：施設名長文を省き、アイコン＋残り数字だけのコンパクトバッジを展開
+    const parts: Array<{ text: string; paid: boolean; isCurrency: boolean }> = [];
+    const currencyPaid = pad.remainingCost <= 0;
+    parts.push({
+      text: currencyPaid ? `${this.era.currencyIcon}✓` : `${this.era.currencyIcon}${pad.remainingCost}`,
+      paid: currencyPaid,
+      isCurrency: true,
+    });
+    for (let i = 0; i < pad.requiredMaterials.length; i++) {
+      const mat = pad.requiredMaterials[i];
+      if (!mat) continue;
+      const def = ITEM_DEFS[mat.itemId];
+      const rem = pad.remainingMaterials[mat.itemId] ?? 0;
+      parts.push({
+        text: rem <= 0 ? `${def.icon}✓` : `${def.icon}${rem}`,
+        paid: rem <= 0,
+        isCurrency: false,
+      });
+    }
+
+    const cardX = 24;
+    const cardY = 46;
+    const cardW = w - 48;
+    const cardH = 136;
+    const cardBottom = cardY + cardH;
+    const radius = 38;
+
+    const traceCompactBubble = (): void => {
       ctx.beginPath();
       ctx.moveTo(cardX + radius, cardY);
       ctx.lineTo(cardX + cardW - radius, cardY);
       ctx.quadraticCurveTo(cardX + cardW, cardY, cardX + cardW, cardY + radius);
       ctx.lineTo(cardX + cardW, cardBottom - radius);
       ctx.quadraticCurveTo(cardX + cardW, cardBottom, cardX + cardW - radius, cardBottom);
-      ctx.lineTo(w / 2 + 22, cardBottom);
-      ctx.lineTo(w / 2, h - 8);
-      ctx.lineTo(w / 2 - 22, cardBottom);
+      ctx.lineTo(w / 2 + 20, cardBottom);
+      ctx.lineTo(w / 2, cardBottom + 24);
+      ctx.lineTo(w / 2 - 20, cardBottom);
       ctx.lineTo(cardX + radius, cardBottom);
       ctx.quadraticCurveTo(cardX, cardBottom, cardX, cardBottom - radius);
       ctx.lineTo(cardX, cardY + radius);
@@ -1341,165 +1399,66 @@ export class IslandWorld {
       ctx.closePath();
     };
 
-    // ソフトドロップシャドウ＋温かみのあるアイボリー・クリームグラデーション＋濃アンバー太枠
     ctx.save();
     ctx.shadowColor = 'rgba(32, 18, 6, 0.36)';
     ctx.shadowBlur = 12;
-    ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = 5;
     const bgGrad = ctx.createLinearGradient(0, cardY, 0, cardBottom);
     bgGrad.addColorStop(0, '#fffdf6');
-    bgGrad.addColorStop(1, '#fff3dc');
+    bgGrad.addColorStop(1, '#fff1d2');
     ctx.fillStyle = bgGrad;
-    traceSpeechBubble();
+    traceCompactBubble();
     ctx.fill();
     ctx.restore();
 
     ctx.strokeStyle = '#b86b24';
     ctx.lineWidth = 8;
     ctx.lineJoin = 'round';
-    traceSpeechBubble();
+    traceCompactBubble();
     ctx.stroke();
 
-    // 施設名（濃い茶色ボールド＋白ハイライト縁取りで明るくくっきり）
-    const title = `🔒 ${pad.config.name}`;
-    let size = 33;
-    ctx.font = `900 ${size}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
-    const measured = ctx.measureText(title).width;
-    if (measured > cardW - 44) {
-      size = Math.max(20, Math.floor((size * (cardW - 44)) / measured));
-      ctx.font = `900 ${size}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
-    }
+    const padX = cardX + 20;
+    const gap = 14;
+    const pillW = (cardW - 40 - gap * (parts.length - 1)) / parts.length;
+    const pillY = cardY + 18;
+    const pillH = cardH - 36;
+
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     ctx.miterLimit = 2;
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 7;
-    ctx.strokeText(title, w / 2, 48);
-    ctx.fillStyle = '#3b200e';
-    ctx.fillText(title, w / 2, 48);
 
-    if (pad.requiredMaterials.length === 0) {
-      // 単一通貨コスト：鮮やかなゴールデンピル＋52pxの太字影付き数値
-      const pillX = 54;
-      const pillY = 82;
-      const pillW = w - 108;
-      const pillH = 104;
-      const goldGrad = ctx.createLinearGradient(0, pillY, 0, pillY + pillH);
-      goldGrad.addColorStop(0, '#ffe169');
-      goldGrad.addColorStop(1, '#f5a623');
-      ctx.fillStyle = goldGrad;
-      ctx.strokeStyle = '#a85a12';
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.roundRect(pillX, pillY, pillW, pillH, 30);
-      ctx.fill();
-      ctx.stroke();
-
-      const costLabel = `${this.era.currencyIcon} ${pad.remainingCost} ${this.era.currencyUnit}`;
-      let costSize = 52;
-      ctx.font = `900 ${costSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
-      const costMeasured = ctx.measureText(costLabel).width;
-      if (costMeasured > pillW - 36) {
-        costSize = Math.max(28, Math.floor((costSize * (pillW - 36)) / costMeasured));
-        ctx.font = `900 ${costSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
-      }
-      ctx.save();
-      ctx.shadowColor = 'rgba(72, 32, 4, 0.5)';
-      ctx.shadowBlur = 5;
-      ctx.shadowOffsetY = 3;
-      ctx.strokeStyle = '#5a2b08';
-      ctx.lineWidth = 9;
-      ctx.strokeText(costLabel, w / 2, pillY + pillH / 2 + 2);
-      ctx.restore();
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(costLabel, w / 2, pillY + pillH / 2 + 2);
-      pad.badgeTexture.needsUpdate = true;
-      return;
-    }
-
-    // ハイブリッド建設パッド：温かなクリーム／達成ミントの角丸ピルを横並び表示
-    const pillCount = 1 + pad.requiredMaterials.length;
-    const marginX = 28;
-    const gap = 14;
-    const pillW = (w - marginX * 2 - gap * (pillCount - 1)) / pillCount;
-    const pillY = 82;
-    const pillH = 114;
-
-    const drawPill = (
-      index: number,
-      topLabel: string,
-      bottomLabel: string,
-      paid: boolean,
-      isCurrency: boolean
-    ): void => {
-      const px = marginX + index * (pillW + gap);
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part) continue;
+      const px = padX + i * (pillW + gap);
       const cx = px + pillW / 2;
-      ctx.fillStyle = paid ? '#dcfce7' : isCurrency ? '#fff8df' : '#ffefe4';
-      ctx.strokeStyle = paid ? '#2eb85c' : isCurrency ? '#d98a1c' : '#c85e2a';
-      ctx.lineWidth = 5.5;
+      const cy = pillY + pillH / 2 + 2;
+
+      ctx.fillStyle = part.paid ? '#dcfce7' : part.isCurrency ? '#ffe89a' : '#ffefe4';
+      ctx.strokeStyle = part.paid ? '#2eb85c' : part.isCurrency ? '#c77a14' : '#c85e2a';
+      ctx.lineWidth = 5;
       ctx.beginPath();
-      ctx.roundRect(px, pillY, pillW, pillH, 22);
+      ctx.roundRect(px, pillY, pillW, pillH, 24);
       ctx.fill();
       ctx.stroke();
 
-      let topSize = 24;
-      ctx.font = `900 ${topSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
-      const topMeasured = ctx.measureText(topLabel).width;
-      if (topMeasured > pillW - 20) {
-        topSize = Math.max(15, Math.floor((topSize * (pillW - 20)) / topMeasured));
-        ctx.font = `900 ${topSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      let fontSize = parts.length === 1 ? 58 : 48;
+      ctx.font = `900 ${fontSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
+      const measured = ctx.measureText(part.text).width;
+      if (measured > pillW - 22) {
+        fontSize = Math.max(24, Math.floor((fontSize * (pillW - 22)) / measured));
+        ctx.font = `900 ${fontSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
       }
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 5;
-      ctx.strokeText(topLabel, cx, pillY + 32);
-      ctx.fillStyle = paid ? '#166534' : '#4a2810';
-      ctx.fillText(topLabel, cx, pillY + 32);
-
-      let botSize = 38;
-      ctx.font = `900 ${botSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
-      const botMeasured = ctx.measureText(bottomLabel).width;
-      if (botMeasured > pillW - 18) {
-        botSize = Math.max(20, Math.floor((botSize * (pillW - 18)) / botMeasured));
-        ctx.font = `900 ${botSize}px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif`;
-      }
-      ctx.save();
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.22)';
-      ctx.shadowBlur = 3;
-      ctx.shadowOffsetY = 2;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 7;
-      ctx.strokeText(bottomLabel, cx, pillY + 80);
-      ctx.restore();
-      ctx.fillStyle = paid ? '#15803d' : isCurrency ? '#9a4d00' : '#9c2d10';
-      ctx.fillText(bottomLabel, cx, pillY + 80);
-    };
-
-    const currencyPaid = pad.remainingCost <= 0;
-    drawPill(
-      0,
-      `${this.era.currencyIcon} ${this.era.currencyName}`,
-      currencyPaid ? '✓' : `残り ${pad.remainingCost}`,
-      currencyPaid,
-      true
-    );
-
-    for (let i = 0; i < pad.requiredMaterials.length; i++) {
-      const mat = pad.requiredMaterials[i];
-      if (!mat) continue;
-      const def = ITEM_DEFS[mat.itemId];
-      const rem = pad.remainingMaterials[mat.itemId] ?? 0;
-      const matPaid = rem <= 0;
-      drawPill(
-        1 + i,
-        `${def.icon} ${def.name}`,
-        matPaid ? '✓' : `残り ${rem}`,
-        matPaid,
-        false
-      );
+      ctx.lineWidth = 8;
+      ctx.strokeText(part.text, cx, cy);
+      ctx.fillStyle = part.paid ? '#15803d' : part.isCurrency ? '#7c3a04' : '#8c240c';
+      ctx.fillText(part.text, cx, cy);
     }
 
+    pad.badgeSprite.scale.set(parts.length === 1 ? 2.15 : 2.65, 1.15, 1);
+    pad.badgeSprite.position.set(0, 1.0, 0);
     pad.badgeTexture.needsUpdate = true;
   }
 
@@ -1606,7 +1565,22 @@ export class IslandWorld {
   }
 
   /** 毎フレームのワールド演出更新 */
-  public update(dt: number, elapsedSec: number): void {
+  public update(dt: number, elapsedSec: number, playerPos?: THREE.Vector3): void {
+    // 0. 未解放パッドの近接展開判定（遠いパッドは🔒のみ、近づいたらコスト表示を展開）
+    if (playerPos) {
+      for (let i = 0; i < this.pads.length; i++) {
+        const pad = this.pads[i];
+        if (!pad || pad.unlocked || !pad.visible) continue;
+        const dx = pad.worldX - playerPos.x;
+        const dz = pad.worldZ - playerPos.z;
+        const wantCompact = dx * dx + dz * dz > 5.5 * 5.5;
+        if (wantCompact !== pad.compactLockMode) {
+          pad.compactLockMode = wantCompact;
+          this.redrawPadBadge(pad);
+        }
+      }
+    }
+
     // 1. 作物の生育（偉人バフ込み）＆風揺れ
     for (let i = 0; i < this.crops.length; i++) {
       const crop = this.crops[i];
@@ -1680,6 +1654,12 @@ export class IslandWorld {
       const v = sw.base + Math.sin(elapsedSec * sw.freq * Math.PI * 2 + sw.phase) * sw.amp;
       if (sw.mode === 'rot') sw.obj.rotation[sw.axis] = v;
       else sw.obj.position[sw.axis] = v;
+    }
+    for (let i = 0; i < this.ctx.animatedTrees.length; i++) {
+      const entry = this.ctx.animatedTrees[i];
+      if (entry) {
+        entry.handle.updateTreeMotion(dt, elapsedSec, entry.phase);
+      }
     }
 
     // 5. 海のさざ波と灯りの揺らぎ
@@ -1797,6 +1777,7 @@ export class IslandWorld {
   public dispose(): void {
     for (const hs of this.ctx.hybridSprites) hs.dispose();
     this.ctx.hybridSprites.length = 0;
+    this.ctx.animatedTrees.length = 0;
     for (const g of this.ctx.geometries) g.dispose();
     for (const m of this.ctx.materials) m.dispose();
     for (const t of this.ctx.textures) t.dispose();

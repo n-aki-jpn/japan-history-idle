@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { AssetManager, HybridSpriteHandle } from '../core/AssetManager';
+import type { AssetManager, HybridSpriteHandle, SpriteCategory } from '../core/AssetManager';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
 import { TILE_SIZE } from '../data/eras';
 import type { EraConfig, ManagerConfig, PlotConfig, StarterTileKind } from '../types/game';
@@ -31,6 +31,7 @@ export interface PropContext {
   era: EraConfig;
   assetManager?: AssetManager;
   hybridSprites: HybridSpriteHandle[];
+  animatedTrees: Array<{ handle: HybridSpriteHandle; phase: number }>;
   geoCache: Map<string, THREE.BufferGeometry>;
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
@@ -164,9 +165,10 @@ function attachHybrid(
   width: number,
   height: number,
   shadowRadius?: number,
-  yOffset = 0
-): void {
-  if (!ctx.assetManager) return;
+  yOffset = 0,
+  category?: SpriteCategory
+): HybridSpriteHandle | null {
+  if (!ctx.assetManager) return null;
   const handle = ctx.assetManager.attachHybridSprite({
     parent,
     fallbackObj,
@@ -176,10 +178,16 @@ function attachHybrid(
     height,
     shadowRadius,
     yOffset,
+    category,
   });
   if (handle) {
     ctx.hybridSprites.push(handle);
+    if (category === 'tree' || id === 'sakura' || id === 'tree' || id === 'giant_tree') {
+      const phase = ctx.animatedTrees.length * 1.37 + 0.4;
+      ctx.animatedTrees.push({ handle, phase });
+    }
   }
+  return handle;
 }
 
 /** 文字入りの吹き出しラベル（Canvasテクスチャ）を生成。テクスチャ・マテリアルは ctx に追跡される */
@@ -196,6 +204,8 @@ export function createLabel(ctx: PropContext, text: string, borderColor: string,
   ctx.materials.push(mat);
   const sprite = new THREE.Sprite(mat);
   sprite.renderOrder = 11;
+  // フィールドの文字情報を削減し、施設名の常時テキスト看板を非表示にする
+  sprite.visible = false;
 
   const draw = (t: string): void => {
     const c = canvas.getContext('2d');
@@ -424,7 +434,8 @@ export function buildStarterProps(
       }
       const hubSpriteId =
         id === 'jomon' ? 'trading_post' : id === 'edo' ? 'edo_sushi' : id === 'meiji' ? 'meiji_bank' : 'reiwa_vending';
-      attachHybrid(ctx, hub, hubFallback, hubSpriteId, 2.25, 2.25, 0.85);
+      const hubSize = hubSpriteId === 'trading_post' ? 2.85 : 2.35;
+      attachHybrid(ctx, hub, hubFallback, hubSpriteId, hubSize, hubSize, 0.92, 0, 'building');
       hub.position.set(0.32, 0, -0.24);
       g.add(hub);
       result.hub = hub;
@@ -493,7 +504,7 @@ export function buildStarterProps(
         const ring = torus(ctx, sakuraFallback, glow(ctx, 'holo_ring', 0x6ef2ff, 0.85), 0.75, 0.025, 0, 1.45, 0);
         spin(ctx, ring, 'y', 1.1);
       }
-      attachHybrid(ctx, g, sakuraFallback, 'sakura', 2.2, 2.4, 0.74);
+      attachHybrid(ctx, g, sakuraFallback, 'sakura', 2.8, 2.8, 0.92, 0, 'tree');
       break;
     }
     case 'waterfall': {

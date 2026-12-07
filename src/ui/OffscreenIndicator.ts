@@ -32,13 +32,13 @@ interface IndicatorSlot {
   lastRotate: string;
 }
 
-const MAX_INDICATORS = 2;
+const MAX_INDICATORS = 1;
 const INNER_MARGIN_X = 42;
-const INNER_TOP = 166;
-const INNER_BOTTOM_OFFSET = 160;
-const EDGE_MARGIN_X = 104;
-const EDGE_TOP = 172;
-const EDGE_BOTTOM_OFFSET = 166;
+const INNER_TOP = 104;
+const INNER_BOTTOM_OFFSET = 148;
+const EDGE_MARGIN_X = 72;
+const EDGE_TOP = 110;
+const EDGE_BOTTOM_OFFSET = 152;
 
 /**
  * 画面外ターゲットへの方向・距離インジケーター管理
