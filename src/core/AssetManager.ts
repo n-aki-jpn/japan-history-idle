@@ -114,43 +114,37 @@ function inferSpriteCategory(id: string): SpriteCategory {
   return 'node';
 }
 
+const ISO_CAM_SIN_ELEV = 18.5 / Math.hypot(18, 18.5, 18);
+
 /** 全スプライト共通の底辺基準アンカーY（0.0 で下端切断をゼロにする） */
 function defaultAnchorYForCategory(_category: SpriteCategory): number {
   return 0.0;
 }
 
-/** カテゴリ別のベースY座標（地面よりわずかに上 0.02〜0.04 で下端切れを防止） */
-function defaultBaseYForCategory(category: SpriteCategory): number {
-  switch (category) {
-    case 'character':
-    case 'animal':
-    case 'vehicle':
-      return 0.03;
-    case 'building':
-    case 'station':
-    case 'tree':
-    case 'currency':
-    case 'node':
-    default:
-      return 0.025;
-  }
+/** カテゴリ別のベースY座標（全地面・藁マット・Era2〜4床 y=0.050 および影 y=0.056 より上） */
+function defaultBaseYForCategory(_category: SpriteCategory): number {
+  return 0.06;
 }
 
-/** 固定オブジェクトの影をわずかに奥側（アイソメトリック -X, -Z 方向）へずらす量 */
-function shadowBackOffsetForCategory(category: SpriteCategory, shadowRx: number): number {
+/** アイソメイラストの視覚的な底面中心が画像下端から何割上にあるか */
+function defaultBaseCenterFracForCategory(category: SpriteCategory): number {
   switch (category) {
-    case 'building':
-    case 'station':
-      return shadowRx * 0.22;
-    case 'tree':
-    case 'currency':
-    case 'node':
-      return shadowRx * 0.18;
     case 'character':
+      return 0.035;
     case 'animal':
+      return 0.065;
+    case 'tree':
+      return 0.075;
+    case 'building':
+      return 0.145;
+    case 'station':
+      return 0.15;
+    case 'currency':
+      return 0.15;
     case 'vehicle':
+    case 'node':
     default:
-      return 0;
+      return 0.10;
   }
 }
 
@@ -162,8 +156,8 @@ function defaultGroundPatchTone(category: SpriteCategory): 'dirt' | 'grass' | 'n
       return 'grass';
     case 'building':
     case 'station':
-    case 'currency':
       return 'dirt';
+    case 'currency':
     case 'character':
     case 'animal':
     case 'vehicle':
@@ -286,10 +280,18 @@ export class AssetManager {
 
     const category = explicitCategory ?? inferSpriteCategory(id);
     const resolvedAnchorY = explicitAnchorY ?? defaultAnchorYForCategory(category);
-    const patchTone = explicitGroundPatchTone ?? defaultGroundPatchTone(category);
+    const hasShadow = shadowRadius !== 0;
+    const patchTone = hasShadow ? (explicitGroundPatchTone ?? defaultGroundPatchTone(category)) : 'none';
     const baseWidth = Math.max(0.05, Math.abs(width));
     const baseHeight = Math.max(0.05, Math.abs(height));
-    const baseY = yOffset !== undefined ? Math.max(0.02, yOffset) : defaultBaseYForCategory(category);
+    const baseY = hasShadow
+      ? (yOffset !== undefined ? Math.max(0.06, yOffset) : defaultBaseYForCategory(category))
+      : (yOffset ?? 0.0);
+
+    const baseCenterFrac = hasShadow ? defaultBaseCenterFracForCategory(category) : 0;
+    const baseForwardDist = hasShadow ? (baseHeight * baseCenterFrac) / ISO_CAM_SIN_ELEV : 0;
+    const baseForwardX = baseForwardDist * Math.SQRT1_2;
+    const baseForwardZ = baseForwardDist * Math.SQRT1_2;
 
     const group = new THREE.Group();
     group.visible = false;
@@ -302,39 +304,48 @@ export class AssetManager {
 
     const sprite = new THREE.Sprite(material);
     sprite.center.set(0.5, resolvedAnchorY);
-    sprite.position.set(0, baseY, 0);
+    sprite.position.set(baseForwardX, baseY, baseForwardZ);
     sprite.scale.set(baseWidth, baseHeight, 1);
-    if (renderOrder !== undefined) {
-      sprite.renderOrder = renderOrder;
-    }
+    sprite.renderOrder = renderOrder ?? 3;
 
     // 楕円ドロップシャドウの半径をカテゴリとスプライト幅に合わせて算出
-    // 建物・加工ステーション・木・通貨タワーは底面全体を支える大きめの影を敷き、わずかに奥側へずらす
-    const isActorLike = category === 'character' || category === 'animal';
-    const shadowRx = Math.max(
-      0.08,
-      isActorLike ? (shadowRadius ?? baseWidth * 0.44) : Math.max(shadowRadius ?? 0, baseWidth * 0.68)
-    );
-    const shadowRz = shadowRx * (isActorLike ? 0.72 : 0.82);
-    const backOffset = shadowBackOffsetForCategory(category, shadowRx);
-    const shadowOffsetX = -backOffset * Math.SQRT1_2;
-    const shadowOffsetZ = -backOffset * Math.SQRT1_2;
+    let shadowRx = 0.08;
+    let shadowRz = 0.06;
+    if (category === 'character') {
+      shadowRx = Math.max(0.18, shadowRadius ?? baseWidth * 0.36);
+      shadowRz = shadowRx * 0.62;
+    } else if (category === 'animal') {
+      shadowRx = Math.max(0.22, shadowRadius ?? baseWidth * 0.44);
+      shadowRz = shadowRx * 0.64;
+    } else if (category === 'tree') {
+      shadowRx = Math.max(0.35, baseWidth * 0.42);
+      shadowRz = shadowRx * 0.66;
+    } else if (category === 'currency') {
+      shadowRx = Math.max(0.45, baseWidth * 0.50);
+      shadowRz = shadowRx * 0.68;
+    } else if (category === 'building' || category === 'station') {
+      shadowRx = Math.max(shadowRadius ?? 0, baseWidth * 0.54);
+      shadowRz = shadowRx * 0.72;
+    } else {
+      shadowRx = Math.max(shadowRadius ?? 0, baseWidth * 0.48);
+      shadowRz = shadowRx * 0.70;
+    }
 
     const planeGeo = this.getOrCreateUnitPlaneGeometry();
 
-    // 地面馴染み用の柔らかいベースパッチ（建物・加工場・木・通貨・採取ノード）
+    // 地面馴染み用の柔らかいベースパッチ（全床面 y=0.050 より上の y=0.053 に配置）
     let patchMesh: THREE.Mesh | null = null;
     if (patchTone !== 'none') {
       const patchMat = this.getOrCreateGroundPatchMaterial(patchTone);
       patchMesh = new THREE.Mesh(planeGeo, patchMat);
-      patchMesh.position.set(shadowOffsetX, 0.014, shadowOffsetZ);
+      patchMesh.position.set(0, 0.053, 0);
       patchMesh.rotation.y = Math.PI * 0.25;
-      patchMesh.scale.set(shadowRx * 1.28, 1, shadowRz * 1.28);
-      patchMesh.renderOrder = 0;
+      patchMesh.scale.set(shadowRx * 1.26, 1, shadowRz * 1.26);
+      patchMesh.renderOrder = 1;
       group.add(patchMesh);
     }
 
-    // 放射グラデーション楕円ドロップシャドウ（アイソメトリック画面水平に合わせて +45°回転）
+    // 放射グラデーション楕円ドロップシャドウ（y=0.056・スプライトの真下中心に配置）
     const dynamicShadowMat = isDynamicShadowCategory(category)
       ? new THREE.MeshBasicMaterial({
           map: this.getOrCreateShadowTexture(),
@@ -345,10 +356,11 @@ export class AssetManager {
       : null;
     const shadowMat = dynamicShadowMat ?? this.getOrCreateStaticShadowMaterial();
     const shadowMesh = new THREE.Mesh(planeGeo, shadowMat);
-    shadowMesh.position.set(shadowOffsetX, 0.018, shadowOffsetZ);
+    shadowMesh.position.set(0, 0.056, 0);
     shadowMesh.rotation.y = Math.PI * 0.25;
     shadowMesh.scale.set(shadowRx, 1, shadowRz);
-    shadowMesh.renderOrder = 1;
+    shadowMesh.renderOrder = 2;
+    shadowMesh.visible = hasShadow;
 
     group.add(shadowMesh, sprite);
     parent.add(group);
@@ -391,9 +403,9 @@ export class AssetManager {
       const sy = Math.max(0.001, baseHeight * scaleMultiplier);
       sprite.scale.set(sx, sy, 1);
       sprite.position.set(
-        currentOffsetX + impactShakeX,
+        baseForwardX * scaleMultiplier + currentOffsetX + impactShakeX,
         baseY + currentHopY * scaleMultiplier,
-        currentOffsetZ + impactShakeZ
+        baseForwardZ * scaleMultiplier + currentOffsetZ + impactShakeZ
       );
       material.rotation = currentRot;
 
@@ -404,7 +416,7 @@ export class AssetManager {
       }
       if (patchMesh !== null) {
         const pScale = Math.max(0.001, scaleMultiplier);
-        patchMesh.scale.set(shadowRx * 1.28 * pScale, 1, shadowRz * 1.28 * pScale);
+        patchMesh.scale.set(shadowRx * 1.26 * pScale, 1, shadowRz * 1.26 * pScale);
       }
     };
 
@@ -834,10 +846,10 @@ export class AssetManager {
   private getOrCreateShadowTexture(): THREE.CanvasTexture {
     if (!this.sharedShadowTexture) {
       this.sharedShadowTexture = createRadialCanvasTexture([
-        [0.0, 'rgba(30, 22, 16, 0.48)'],
-        [0.45, 'rgba(30, 22, 16, 0.34)'],
-        [0.78, 'rgba(30, 22, 16, 0.12)'],
-        [1.0, 'rgba(30, 22, 16, 0.0)'],
+        [0.0, 'rgba(24, 15, 8, 0.60)'],
+        [0.42, 'rgba(24, 15, 8, 0.44)'],
+        [0.76, 'rgba(24, 15, 8, 0.16)'],
+        [1.0, 'rgba(24, 15, 8, 0.0)'],
       ]);
     }
     return this.sharedShadowTexture;
@@ -858,10 +870,10 @@ export class AssetManager {
     if (tone === 'dirt') {
       if (!this.sharedDirtPatchTexture) {
         this.sharedDirtPatchTexture = createRadialCanvasTexture([
-          [0.0, 'rgba(142, 102, 60, 0.34)'],
-          [0.52, 'rgba(142, 102, 60, 0.22)'],
-          [0.82, 'rgba(142, 102, 60, 0.06)'],
-          [1.0, 'rgba(142, 102, 60, 0.0)'],
+          [0.0, 'rgba(132, 92, 50, 0.36)'],
+          [0.55, 'rgba(132, 92, 50, 0.22)'],
+          [0.85, 'rgba(132, 92, 50, 0.06)'],
+          [1.0, 'rgba(132, 92, 50, 0.0)'],
         ]);
       }
       if (!this.sharedDirtPatchMat) {
@@ -876,10 +888,10 @@ export class AssetManager {
 
     if (!this.sharedGrassPatchTexture) {
       this.sharedGrassPatchTexture = createRadialCanvasTexture([
-        [0.0, 'rgba(44, 92, 34, 0.32)'],
-        [0.52, 'rgba(44, 92, 34, 0.20)'],
-        [0.82, 'rgba(44, 92, 34, 0.05)'],
-        [1.0, 'rgba(44, 92, 34, 0.0)'],
+        [0.0, 'rgba(34, 82, 26, 0.36)'],
+        [0.55, 'rgba(34, 82, 26, 0.22)'],
+        [0.85, 'rgba(34, 82, 26, 0.06)'],
+        [1.0, 'rgba(34, 82, 26, 0.0)'],
       ]);
     }
     if (!this.sharedGrassPatchMat) {
