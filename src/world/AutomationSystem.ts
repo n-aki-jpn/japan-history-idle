@@ -732,9 +732,9 @@ export class AutomationSystem {
         fallbackObj: bodyPivot,
         era: this.era.id,
         id: `worker_${role}`,
-        width: 1.0,
-        height: 1.22,
-        shadowRadius: 0.3,
+        width: 1.35,
+        height: 1.55,
+        shadowRadius: 0.38,
         category: 'character',
       }) ?? null;
     if (hybridSprite) this.hybridSprites.push(hybridSprite);
@@ -794,10 +794,10 @@ export class AutomationSystem {
         fallbackObj: fallbackGroup,
         era: this.era.id,
         id: 'worker_drone',
-        width: 1.15,
-        height: 0.9,
+        width: 1.35,
+        height: 1.15,
         shadowRadius: 0,
-        yOffset: -0.32,
+        yOffset: -0.22,
       }) ?? null;
     if (hybridSprite) this.hybridSprites.push(hybridSprite);
 

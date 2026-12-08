@@ -1113,9 +1113,9 @@ export class JomonWildernessSystem {
         fallbackObj: bodyPivot,
         era: this.eraId,
         id: `customer_${tunicIndex % 3}`,
-        width: 0.95,
-        height: 1.15,
-        shadowRadius: 0.28,
+        width: 1.28,
+        height: 1.48,
+        shadowRadius: 0.36,
         category: 'character',
       }) ?? null;
     if (custSprite) this.hybridSprites.push(custSprite);
