@@ -131,8 +131,8 @@ export class PlayerController {
         fallbackObj: this.bodyPivot,
         era: era.id,
         id: 'player',
-        width: 1.55,
-        height: 1.75,
+        width: 1.46,
+        height: 1.66,
         shadowRadius: 0.44,
       }) ?? null;
     this.toolRig = createToolRig(palette, (g) => this.geo(g));

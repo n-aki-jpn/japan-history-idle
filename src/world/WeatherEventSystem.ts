@@ -35,16 +35,16 @@ const WEATHER_ORDER: readonly Exclude<WeatherKind, 'sunny'>[] = ['sakura', 'suns
 const PARTICLE_COUNT = 48;
 const EVENT_DURATION_SEC = 28.0;
 const FADE_SEC = 1.8;
-const AREA_SPAN = 26.0;
+const AREA_SPAN = 36.0;
 const HALF_SPAN = AREA_SPAN * 0.5;
-const HEIGHT_SPAN = 11.0;
+const HEIGHT_SPAN = 14.5;
 
 const WEATHER_SPECS: Record<Exclude<WeatherKind, 'sunny'>, WeatherVisualSpec> = {
   sakura: {
     skyHex: 0xffe4f0,
     sunHex: 0xfff3f6,
     sunIntensity: 1.44,
-    fogDensity: 0.0038,
+    fogDensity: 0.0024,
     particleHex: 0xffb7d5,
     particleOpacity: 0.9,
     badgeLabel: '🌸 桜吹雪 速度+25%',
@@ -62,7 +62,7 @@ const WEATHER_SPECS: Record<Exclude<WeatherKind, 'sunny'>, WeatherVisualSpec> = 
     skyHex: 0xffa65c,
     sunHex: 0xffd08a,
     sunIntensity: 1.55,
-    fogDensity: 0.004,
+    fogDensity: 0.0026,
     particleHex: 0xffe37a,
     particleOpacity: 0.88,
     badgeLabel: '🌅 黄金の夕焼け 収益×1.5',
@@ -80,7 +80,7 @@ const WEATHER_SPECS: Record<Exclude<WeatherKind, 'sunny'>, WeatherVisualSpec> = 
     skyHex: 0x5c9ec2,
     sunHex: 0xdcf2ff,
     sunIntensity: 1.15,
-    fogDensity: 0.0052,
+    fogDensity: 0.0036,
     particleHex: 0xcdf6ff,
     particleOpacity: 0.82,
     badgeLabel: '🌧️ 恵みの雨 再生×2.5',
@@ -98,7 +98,7 @@ const WEATHER_SPECS: Record<Exclude<WeatherKind, 'sunny'>, WeatherVisualSpec> = 
     skyHex: 0x263f78,
     sunHex: 0xb4e8ff,
     sunIntensity: 1.22,
-    fogDensity: 0.0046,
+    fogDensity: 0.0032,
     particleHex: 0x66ffe0,
     particleOpacity: 0.86,
     badgeLabel: '🌌 オーロラ 会心+20%',
@@ -142,7 +142,7 @@ export class WeatherEventSystem {
   private readonly baseSunColor = new THREE.Color(0xfff8e6);
   private readonly targetSunColor = new THREE.Color(0xfff8e6);
   private readonly curSunColor = new THREE.Color(0xfff8e6);
-  private readonly baseFogDensity = 0.0038;
+  private readonly baseFogDensity = 0.0022;
   private readonly baseSunIntensity = 1.38;
 
   private readonly particleGeo: THREE.BufferGeometry;

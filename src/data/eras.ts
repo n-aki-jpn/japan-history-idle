@@ -280,7 +280,7 @@ export const JOMON_ERA_CONFIG: EraConfig = {
   id: 'jomon', index: 0, name: '縄文・弥生時代', shortName: '縄文・弥生',
   currencyName: 'お米', currencyUnit: '俵', currencyIcon: '🌾',
   resourceName: '生肉・木材', resourceIcon: '🥩', themeColor: '#6ab04c',
-  cameraBaseZoom: 0.92, gridRadius: 8, worldScale: 1.0, mapHalfExtentTiles: 6, assetSetId: 'era_jomon_yayoi',
+  cameraBaseZoom: 0.86, gridRadius: 8, worldScale: 1.0, mapHalfExtentTiles: 6, assetSetId: 'era_jomon_yayoi',
   plots: JOMON_PLOTS,
   wallEvent: {
     triggerProgressRatio: 0.7, warningTitle: '関所渋滞が発生！', visualBottleneckId: 'jomon_sekisho_jam',
@@ -440,7 +440,7 @@ export const EDO_ERA_CONFIG: EraConfig = {
   id: 'edo', index: 1, name: '戦国・江戸時代', shortName: '戦国・江戸',
   currencyName: '小判', currencyUnit: '両', currencyIcon: '🪙',
   resourceName: '鮮魚・鉄鉱石・原石', resourceIcon: '🐟', themeColor: '#d4a21c',
-  cameraBaseZoom: 0.85, gridRadius: 9, worldScale: 1.25, mapHalfExtentTiles: 7, assetSetId: 'era_edo',
+  cameraBaseZoom: 0.78, gridRadius: 9, worldScale: 1.25, mapHalfExtentTiles: 7, assetSetId: 'era_edo',
   plots: EDO_PLOTS,
   wallEvent: {
     triggerProgressRatio: 0.7, warningTitle: '黒船来航！', visualBottleneckId: 'edo_black_ship',
@@ -603,7 +603,7 @@ export const MEIJI_ERA_CONFIG: EraConfig = {
   id: 'meiji', index: 2, name: '明治・大正時代', shortName: '明治・大正',
   currencyName: '円', currencyUnit: '円', currencyIcon: '💴',
   resourceName: '繭・石炭・鉄鉱石', resourceIcon: '🐛', themeColor: '#c0392b',
-  cameraBaseZoom: 0.80, gridRadius: 10, worldScale: 1.50, mapHalfExtentTiles: 8, assetSetId: 'era_meiji',
+  cameraBaseZoom: 0.72, gridRadius: 10, worldScale: 1.50, mapHalfExtentTiles: 8, assetSetId: 'era_meiji',
   plots: MEIJI_PLOTS,
   wallEvent: {
     triggerProgressRatio: 0.7, warningTitle: '黒煙と過労！', visualBottleneckId: 'meiji_smog_overwork',
@@ -769,7 +769,7 @@ export const REIWA_ERA_CONFIG: EraConfig = {
   id: 'reiwa', index: 3, name: '昭和・令和・未来', shortName: '令和・未来',
   currencyName: '電子マネー', currencyUnit: 'M', currencyIcon: '💎',
   resourceName: 'レアメタル・エネルギー', resourceIcon: '💎', themeColor: '#2ad4ff',
-  cameraBaseZoom: 0.74, gridRadius: 11, worldScale: 1.80, mapHalfExtentTiles: 9, assetSetId: 'era_reiwa',
+  cameraBaseZoom: 0.66, gridRadius: 11, worldScale: 1.80, mapHalfExtentTiles: 9, assetSetId: 'era_reiwa',
   plots: REIWA_PLOTS,
   wallEvent: {
     triggerProgressRatio: 1.0, warningTitle: '未来への分岐点', visualBottleneckId: 'reiwa_future_gate',

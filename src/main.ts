@@ -345,12 +345,12 @@ class JapanHistoryAutomationGame {
     this.scene.add(hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xfff8e6, 1.38);
-    this.sunLight.position.set(12, 22, 10);
+    this.sunLight.position.set(18, 30, 14);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 70;
-    const shadowBound = 24;
+    this.sunLight.shadow.camera.far = 110;
+    const shadowBound = 36;
     this.sunLight.shadow.camera.left = -shadowBound;
     this.sunLight.shadow.camera.right = shadowBound;
     this.sunLight.shadow.camera.top = shadowBound;
@@ -704,7 +704,7 @@ class JapanHistoryAutomationGame {
     this.palette = new ToonMaterialPalette();
     this.assetManager = new AssetManager();
     this.scene.background = new THREE.Color(era.skyColor);
-    this.scene.fog = new THREE.FogExp2(era.skyColor, 0.0038);
+    this.scene.fog = new THREE.FogExp2(era.skyColor, 0.0012);
 
     this.player = new PlayerController(this.palette, era, this.assetManager);
     this.player.setUpgradeLevels(this.carryLevel, this.speedLevel, this.gatherPowerLevel);
@@ -925,7 +925,7 @@ class JapanHistoryAutomationGame {
       this.assetManager.registerRuntimeAsset(entry.era, entry.id, entry.url);
     }
     this.scene.background = new THREE.Color(targetEra.skyColor);
-    this.scene.fog = new THREE.FogExp2(targetEra.skyColor, 0.0038);
+    this.scene.fog = new THREE.FogExp2(targetEra.skyColor, 0.0012);
     this.sunLight.color.copy(this.sunLightBaseColor);
     this.sunLight.intensity = 1.38;
 
@@ -1148,7 +1148,7 @@ class JapanHistoryAutomationGame {
 
     const px = this.player.position.x;
     const pz = this.player.position.z;
-    this.sunLight.position.set(px + 12, 22, pz + 10);
+    this.sunLight.position.set(px + 18, 30, pz + 14);
     this.sunLight.target.position.set(px, 0, pz);
     const hitKind = this.player.consumeToolHit();
     const gatherDmg = getGatherPowerDamage(this.gatherPowerLevel) * this.policyBuffs.gatherPowerMult;
@@ -1684,6 +1684,7 @@ class JapanHistoryAutomationGame {
       }
     }
     this.levelUpFx.update(dt, this.player.position);
+    this.isoCamera.setDashZoomActive(this.player.isDashing());
     this.isoCamera.update(dt, this.player.position);
 
     // 強化テント パッド踏破トリガー（手前の発光リング中心基準・誤起動防止のヒステリシス付き）
