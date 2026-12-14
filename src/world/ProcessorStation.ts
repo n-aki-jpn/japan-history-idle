@@ -463,7 +463,7 @@ export class ProcessorStation {
     if (this.eraId && this.assetManager) {
       const isLargeJomonStation =
         this.config.visualKind === 'campfire' || this.config.visualKind === 'sawmill';
-      const spriteSize = isLargeJomonStation ? 2.35 : 2.25;
+      const spriteSize = isLargeJomonStation ? 2.72 : 2.6;
       this.hybridSprite = this.assetManager.attachHybridSprite({
         parent: root,
         fallbackObj: fallbackGroup,
@@ -471,7 +471,7 @@ export class ProcessorStation {
         id: `station_${this.config.visualKind}`,
         width: spriteSize,
         height: spriteSize,
-        shadowRadius: 0.88,
+        shadowRadius: 0.98,
         category: 'station',
       });
     }
@@ -1169,7 +1169,7 @@ export class ProcessorStation {
       tex.needsUpdate = true;
     }
 
-    this.recipeBadgeBaseY = stationPos.y + 2.25;
+    this.recipeBadgeBaseY = stationPos.y + 2.55;
     this.recipeBadgeSprite = new THREE.Sprite(mat);
     this.recipeBadgeSprite.renderOrder = 14;
     this.recipeBadgeSprite.scale.set(isDual ? 1.85 : 1.52, 0.42, 1);

@@ -434,8 +434,8 @@ export function buildStarterProps(
       }
       const hubSpriteId =
         id === 'jomon' ? 'trading_post' : id === 'edo' ? 'edo_sushi' : id === 'meiji' ? 'meiji_bank' : 'reiwa_vending';
-      const hubSize = hubSpriteId === 'trading_post' ? 2.85 : 2.35;
-      attachHybrid(ctx, hub, hubFallback, hubSpriteId, hubSize, hubSize, 0.92, 0, 'building');
+      const hubSize = hubSpriteId === 'trading_post' ? 3.25 : 2.7;
+      attachHybrid(ctx, hub, hubFallback, hubSpriteId, hubSize, hubSize, 1.08, 0, 'building');
       hub.position.set(0.32, 0, -0.24);
       g.add(hub);
       result.hub = hub;
@@ -504,7 +504,8 @@ export function buildStarterProps(
         const ring = torus(ctx, sakuraFallback, glow(ctx, 'holo_ring', 0x6ef2ff, 0.85), 0.75, 0.025, 0, 1.45, 0);
         spin(ctx, ring, 'y', 1.1);
       }
-      attachHybrid(ctx, g, sakuraFallback, 'sakura', 2.8, 2.8, 0.92, 0, 'tree');
+      sakuraFallback.scale.setScalar(1.22);
+      attachHybrid(ctx, g, sakuraFallback, 'sakura', 3.45, 3.45, 1.08, 0, 'tree');
       break;
     }
     case 'waterfall': {
@@ -984,57 +985,71 @@ function buildGreatPerson(ctx: PropContext, parent: THREE.Object3D, cfg: Manager
 function buildLandmark(ctx: PropContext, g: THREE.Group, plot: PlotConfig): void {
   const id = ctx.era.id;
   if (id === 'jomon') {
-    g.add(raisedGranary(ctx, 1.18));
+    g.add(raisedGranary(ctx, 1.48));
   } else if (id === 'edo') {
+    const castle = new THREE.Group();
     const stone = toon(ctx, 'tenshu_stone', 0x9aa0a6);
     const white = toon(ctx, 'tenshu_white', 0xf4f1e8);
     const roofMat = toon(ctx, 'tenshu_roof', 0x2f343d);
-    box(ctx, g, stone, 1.7, 0.45, 1.7, 0, 0.22, 0);
-    const tiers: [number, number][] = [[1.15, 0.5], [0.85, 0.46], [0.58, 0.42]];
-    let y = 0.45;
+    box(ctx, castle, stone, 2.0, 0.56, 2.0, 0, 0.28, 0);
+    const tiers: [number, number][] = [[1.36, 0.56], [1.02, 0.50], [0.74, 0.44], [0.50, 0.36]];
+    let y = 0.56;
     for (const [w, h] of tiers) {
-      box(ctx, g, white, w, h, w, 0, y + h / 2, 0);
-      const r = cone(ctx, g, roofMat, w * 0.95, 0.28, 4, 0, y + h + 0.12, 0, Math.PI / 4);
-      r.scale.set(1.15, 1, 1.15);
-      y += h + 0.2;
+      box(ctx, castle, white, w, h, w, 0, y + h / 2, 0);
+      const r = cone(ctx, castle, roofMat, w * 0.95, 0.3, 4, 0, y + h + 0.13, 0, Math.PI / 4);
+      r.scale.set(1.18, 1, 1.18);
+      y += h + 0.22;
     }
     const gold = toon(ctx, 'tenshu_gold', 0xf2c230, 0xf2c230, 0.4);
-    cone(ctx, g, gold, 0.08, 0.34, 6, 0.3, y + 0.14, 0);
-    cone(ctx, g, gold, 0.08, 0.34, 6, -0.3, y + 0.14, 0);
+    cone(ctx, castle, gold, 0.09, 0.38, 6, 0.32, y + 0.15, 0);
+    cone(ctx, castle, gold, 0.09, 0.38, 6, -0.32, y + 0.15, 0);
+    castle.scale.setScalar(1.38);
+    g.add(castle);
   } else if (id === 'meiji') {
+    const exGroup = new THREE.Group();
     const brick = toon(ctx, 'ex_brick', 0xa84a3a);
     const trim = toon(ctx, 'ex_trim', 0xf0e8d6);
-    box(ctx, g, brick, 1.9, 0.95, 1.4, 0, 0.5, 0);
-    box(ctx, g, trim, 1.94, 0.1, 1.44, 0, 1.0, 0);
-    for (const px of [-0.7, -0.35, 0, 0.35, 0.7]) cyl(ctx, g, trim, 0.07, 0.07, 0.9, px, 0.5, 0.74, 10);
-    const dome = sph(ctx, g, toon(ctx, 'ex_dome', 0x4fa88a), 0.55, 0, 1.15, 0);
-    dome.scale.set(0.55, 0.45, 0.55);
-    cyl(ctx, g, toon(ctx, 'ex_gold', 0xc9a227), 0.04, 0.04, 0.4, 0, 1.6, 0, 6, false);
+    box(ctx, exGroup, brick, 2.0, 1.1, 1.5, 0, 0.55, 0);
+    box(ctx, exGroup, trim, 2.06, 0.12, 1.56, 0, 1.12, 0);
+    for (const px of [-0.72, -0.36, 0, 0.36, 0.72]) cyl(ctx, exGroup, trim, 0.075, 0.075, 1.04, px, 0.56, 0.78, 10);
+    const dome = sph(ctx, exGroup, toon(ctx, 'ex_dome', 0x4fa88a), 0.65, 0, 1.35, 0);
+    dome.scale.set(0.65, 0.52, 0.65);
+    cyl(ctx, exGroup, toon(ctx, 'ex_gold', 0xc9a227), 0.05, 0.05, 0.55, 0, 1.92, 0, 6, false);
+    exGroup.scale.setScalar(1.35);
+    g.add(exGroup);
   } else if (plot.enablesAiAutoMode) {
-    // AIコア：多段ガラス超高層＋発光コア＋軌道リング
+    // AIコア：多段ガラス超高層＋発光コア＋軌道リング＋スカイビーコン
+    const aiTower = new THREE.Group();
     const glass = toon(ctx, 'ai_glass', 0x9fe8ff, 0x1a6c8c, 0.4);
-    const tiers: [number, number][] = [[1.3, 1.1], [1.0, 1.0], [0.7, 0.9]];
+    const tiers: [number, number][] = [[1.45, 1.2], [1.15, 1.1], [0.85, 1.0], [0.58, 0.85]];
     let y = 0.1;
     for (const [w, h] of tiers) {
-      box(ctx, g, glass, w, h, w, 0, y + h / 2, 0);
+      box(ctx, aiTower, glass, w, h, w, 0, y + h / 2, 0);
       y += h;
     }
-    const core = sph(ctx, g, toon(ctx, 'ai_core', 0x38e8ff, 0x38e8ff, 1.0), 0.28, 0, y + 0.45, 0, false);
+    const core = sph(ctx, aiTower, toon(ctx, 'ai_core', 0x38e8ff, 0x38e8ff, 1.0), 0.32, 0, y + 0.5, 0, false);
     swing(ctx, core, 'pos', 'y', 2.0, 0.08);
-    const r1 = torus(ctx, g, glow(ctx, 'ai_ring1', 0x7ff3ff, 0.85), 0.62, 0.03, 0, y + 0.45, 0);
-    const r2 = torus(ctx, g, glow(ctx, 'ai_ring2', 0xff5cd2, 0.85), 0.78, 0.03, 0, y + 0.45, 0, false);
+    const r1 = torus(ctx, aiTower, glow(ctx, 'ai_ring1', 0x7ff3ff, 0.85), 0.72, 0.035, 0, y + 0.5, 0);
+    const r2 = torus(ctx, aiTower, glow(ctx, 'ai_ring2', 0xff5cd2, 0.85), 0.92, 0.035, 0, y + 0.5, 0, false);
     r2.rotation.x = 0.8;
+    const beam = cyl(ctx, aiTower, glow(ctx, 'ai_sky_beam', 0x7ff3ff, 0.32), 0.08, 0.14, 3.8, 0, y + 2.4, 0, 10, false);
     spin(ctx, r1, 'y', 1.8);
     spin(ctx, r2, 'z', -1.3);
+    spin(ctx, beam, 'y', 0.8);
+    aiTower.scale.setScalar(1.42);
+    g.add(aiTower);
   } else {
     // フュージョン塔
-    box(ctx, g, toon(ctx, 'fusion_base', 0x1c2733), 1.5, 0.15, 1.5, 0, 0.08, 0);
-    cyl(ctx, g, toon(ctx, 'fusion_body', 0xf4f8ff), 0.5, 0.6, 1.9, 0, 1.05, 0, 16);
-    cyl(ctx, g, glow(ctx, 'fusion_core', 0x38e8ff, 0.9), 0.22, 0.22, 2.1, 0, 1.15, 0, 12, false);
-    const r1 = torus(ctx, g, glow(ctx, 'fusion_ring', 0xffd15c, 0.9), 0.78, 0.04, 0, 1.0, 0);
-    const r2 = torus(ctx, g, glow(ctx, 'fusion_ring', 0xffd15c, 0.9), 0.78, 0.04, 0, 1.6, 0);
+    const fusion = new THREE.Group();
+    box(ctx, fusion, toon(ctx, 'fusion_base', 0x1c2733), 1.6, 0.18, 1.6, 0, 0.09, 0);
+    cyl(ctx, fusion, toon(ctx, 'fusion_body', 0xf4f8ff), 0.55, 0.68, 2.2, 0, 1.18, 0, 16);
+    cyl(ctx, fusion, glow(ctx, 'fusion_core', 0x38e8ff, 0.9), 0.24, 0.24, 2.4, 0, 1.28, 0, 12, false);
+    const r1 = torus(ctx, fusion, glow(ctx, 'fusion_ring', 0xffd15c, 0.9), 0.86, 0.045, 0, 1.1, 0);
+    const r2 = torus(ctx, fusion, glow(ctx, 'fusion_ring', 0xffd15c, 0.9), 0.86, 0.045, 0, 1.8, 0);
     spin(ctx, r1, 'y', 1.5);
     spin(ctx, r2, 'y', -1.9);
+    fusion.scale.setScalar(1.38);
+    g.add(fusion);
   }
 }
 
@@ -1376,15 +1391,15 @@ export function buildPlotFacility(ctx: PropContext, g: THREE.Group, plot: PlotCo
   const fallbackGroup = new THREE.Group();
   g.add(fallbackGroup);
 
-  let spriteW = 2.25;
-  let spriteH = 2.2;
-  let shadowR = 0.8;
+  let spriteW = 2.75;
+  let spriteH = 2.7;
+  let shadowR = 0.95;
 
   switch (plot.type) {
     case 'generator':
-      spriteW = 2.2;
-      spriteH = 2.0;
-      shadowR = 0.75;
+      spriteW = 2.65;
+      spriteH = 2.5;
+      shadowR = 0.9;
       if (plot.jomonSubKind === 'boar_ground') {
         // 奥山のイノシシ猟場：外周の木柵と狩猟トーテム（中央はイノシシ用に開放）
         const fenceWood = toon(ctx, 'pasture_fence_wood', 0x7b4f2c);
@@ -1420,34 +1435,38 @@ export function buildPlotFacility(ctx: PropContext, g: THREE.Group, plot: PlotCo
       }
       break;
     case 'landmark':
-      spriteW = 2.55;
-      spriteH = 2.85;
-      shadowR = 0.92;
+      spriteW = 3.25;
+      spriteH = 3.55;
+      shadowR = 1.12;
       buildLandmark(ctx, fallbackGroup, plot);
       break;
     case 'worker_hut':
-      spriteW = 2.2;
-      spriteH = 2.15;
-      shadowR = 0.8;
+      spriteW = 2.65;
+      spriteH = 2.6;
+      shadowR = 0.95;
       buildWorkerHut(ctx, fallbackGroup, plot);
+      fallbackGroup.scale.setScalar(1.18);
       break;
     case 'automation_machine':
-      spriteW = 2.4;
-      spriteH = 2.3;
-      shadowR = 0.85;
+      spriteW = 2.9;
+      spriteH = 2.8;
+      shadowR = 1.02;
       buildMachine(ctx, fallbackGroup, plot);
+      fallbackGroup.scale.setScalar(1.18);
       break;
     case 'transport':
-      spriteW = 2.45;
-      spriteH = 2.25;
-      shadowR = 0.86;
+      spriteW = 2.95;
+      spriteH = 2.75;
+      shadowR = 1.04;
       buildTransportStation(ctx, fallbackGroup, plot);
+      fallbackGroup.scale.setScalar(1.18);
       break;
     case 'manager':
-      spriteW = 2.0;
-      spriteH = 2.25;
-      shadowR = 0.72;
+      spriteW = 2.35;
+      spriteH = 2.6;
+      shadowR = 0.84;
       if (plot.manager) buildGreatPerson(ctx, fallbackGroup, plot.manager);
+      fallbackGroup.scale.setScalar(1.18);
       break;
     default:
       break;

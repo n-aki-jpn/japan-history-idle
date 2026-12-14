@@ -1,5 +1,6 @@
 import './style.css';
 import * as THREE from 'three';
+import { AddictionSystem, type GameplayActionKind, type MicroMissionKind } from './core/AddictionSystem';
 import { AssetManager } from './core/AssetManager';
 import { IsoCameraController } from './core/IsoCamera';
 import { JuiceSystem } from './core/JuiceSystem';
@@ -7,6 +8,14 @@ import { SaveSystem, type ExtendedSaveData } from './core/SaveSystem';
 import { ToonMaterialPalette } from './core/ToonMaterials';
 import { ALL_ERAS, TILE_SIZE } from './data/eras';
 import { ITEM_DEFS } from './data/items';
+import {
+  ALL_POLICY_CARDS,
+  type AggregatedPolicyBuffs,
+  type PolicyCardDef,
+  computePolicyBuffs,
+  getPolicyCardById,
+  rollPolicyChoices,
+} from './data/policies';
 import { CAUSAL_TIMELINES, pickQuizForEra } from './data/quizzes';
 import {
   type CoreUpgradeId,
@@ -41,13 +50,16 @@ import {
   type WorkerBreakdown,
 } from './world/AutomationSystem';
 import { CurrencySystem } from './world/CurrencySystem';
-import { Era234FieldSystem, type EraPlayerActionTarget } from './world/Era234FieldSystem';
+import { Era234FieldSystem, type EraPlayerActionTarget, type EraResourceNode } from './world/Era234FieldSystem';
+import { GoldenTreasureSystem } from './world/GoldenTreasureSystem';
 import { IslandWorld, type ExpansionPadRuntime } from './world/IslandWorld';
 import { JomonWildernessSystem, type PlayerActionTarget } from './world/JomonWildernessSystem';
 import { LevelUpEffectSystem } from './world/LevelUpEffectSystem';
 import type { ProcessorStation } from './world/ProcessorStation';
+import { RareEncounterSystem } from './world/RareEncounterSystem';
 import type { ToolActionKind } from './world/ToolAction';
 import { WallBottleneckSystem } from './world/WallBottleneckSystem';
+import { WeatherEventSystem } from './world/WeatherEventSystem';
 
 interface GameDebugBridge {
   getSnapshot: () => {
@@ -159,6 +171,16 @@ interface GameDebugBridge {
     upgradeTentPos: { x: number; z: number };
     offscreenIndicators: ActiveIndicatorSnapshot[];
     upgradeModalOpen: boolean;
+    dashReady: boolean;
+    dashCooldownSec: number;
+    rareActive: boolean;
+    rareName: string;
+    rareHp: number;
+    rarePos: { x: number; z: number } | null;
+    activeWeather: string;
+    weatherRemainingSec: number;
+    selectedPolicies: string[];
+    pendingPolicyPicks: number;
     visiblePads: {
       id: string;
       name: string;
@@ -173,6 +195,10 @@ interface GameDebugBridge {
   unlockPlot: (plotId?: string) => string | null;
   triggerWallNow: () => void;
   spawnVipNow: () => void;
+  triggerDash: () => boolean;
+  spawnRareNow: () => void;
+  openPolicyModalNow: () => void;
+  triggerWeatherNow: () => string;
   simulateOffline: (seconds: number) => void;
   resetSave: () => void;
   teleportPlayer: (x: number, z: number) => void;
@@ -193,11 +219,31 @@ const VIP_COOLDOWN_MIN_SEC = 120;
 /** VIP再出現クールダウン最大秒数 */
 const VIP_COOLDOWN_MAX_SEC = 180;
 
+const BUILD_MATERIAL_ITEMS = new Set<ItemId>([
+  'lumber',
+  'roof_tile',
+  'brick_steel',
+  'precision_unit',
+]);
+const RAW_SALVAGE_ITEMS = new Set<ItemId>([
+  'raw_meat',
+  'log',
+  'raw_stone',
+  'iron_ore',
+  'charcoal',
+  'cocoon',
+  'coal',
+  'rare_metal',
+  'energy_cell',
+  'crop',
+]);
+
 class JapanHistoryAutomationGame {
   private readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   private readonly sunLight: THREE.DirectionalLight;
+  private readonly sunLightBaseColor = new THREE.Color(0xfff8e6);
 
   private readonly isoCamera: IsoCameraController;
   private readonly juice = new JuiceSystem();
@@ -207,6 +253,7 @@ class JapanHistoryAutomationGame {
   private readonly dramaModal = new EvolutionDramaModal();
   private readonly phase4Ui: Phase4UiController;
   private readonly joystick: VirtualJoystick;
+  private readonly addiction = new AddictionSystem();
 
   private currentEraIndex = 0;
   private highestEraIndex = 0;
@@ -216,6 +263,9 @@ class JapanHistoryAutomationGame {
   private player: PlayerController;
   private levelUpFx: LevelUpEffectSystem;
   private vipVisitor: VipVisitor;
+  private treasureSystem: GoldenTreasureSystem;
+  private rareEncounter: RareEncounterSystem;
+  private weatherSystem: WeatherEventSystem;
   private world: IslandWorld;
   private jomonSystem: JomonWildernessSystem;
   private era234System: Era234FieldSystem;
@@ -232,6 +282,10 @@ class JapanHistoryAutomationGame {
   private aiAutoEnabled = false;
   private wallTriggeredInCurrentEra = false;
   private unlockedTriviaIds = new Set<string>();
+  private selectedPolicyIds = new Set<string>();
+  private pendingPolicyPicks = 0;
+  private rareDefeatedCount = 0;
+  private policyBuffs: AggregatedPolicyBuffs = computePolicyBuffs(this.selectedPolicyIds);
   private feverRemainingSec = 0;
   private playElapsedSec = 0;
   private vipCooldownRemaining = 0;
@@ -247,6 +301,9 @@ class JapanHistoryAutomationGame {
   private shipmentLoadCooldown = 0;
   private aiCollectCooldown = 0;
   private aiSpendCooldown = 0;
+  private recycleBoxCooldown = 0;
+  private upgradeStreakCount = 0;
+  private lastUpgradePurchaseTime = 0;
 
   private lastFrameTime = performance.now();
   private elapsedSec = 0;
@@ -290,16 +347,21 @@ class JapanHistoryAutomationGame {
     this.sunLight = new THREE.DirectionalLight(0xfff8e6, 1.38);
     this.sunLight.position.set(12, 22, 10);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 55;
-    const shadowBound = 18;
+    this.sunLight.shadow.camera.far = 70;
+    const shadowBound = 24;
     this.sunLight.shadow.camera.left = -shadowBound;
     this.sunLight.shadow.camera.right = shadowBound;
     this.sunLight.shadow.camera.top = shadowBound;
     this.sunLight.shadow.camera.bottom = -shadowBound;
     this.sunLight.shadow.bias = -0.0008;
     this.scene.add(this.sunLight, this.sunLight.target);
+
+    // 立体ポリゴンの側面陰影を引き立てる反対側リムライト（影なし・軽量）
+    const rimLight = new THREE.DirectionalLight(0xa8e0ff, 0.52);
+    rimLight.position.set(-16, 13, -18);
+    this.scene.add(rimLight);
 
     this.isoCamera = new IsoCameraController(window.innerWidth / Math.max(1, window.innerHeight));
     this.isoCamera.resize(window.innerWidth, window.innerHeight);
@@ -368,18 +430,38 @@ class JapanHistoryAutomationGame {
           CAUSAL_TIMELINES,
           this.highestEraIndex,
           this.unlockedTriviaIds,
-          this.computeQuestMessage()
+          this.computeQuestMessage(),
+          this.getSelectedPolicyCards()
         );
+      },
+      onDashTap: () => {
+        this.triggerPlayerDash();
+      },
+      onRecycleCarry: () => {
+        this.recycleAllCarriedCargo();
+      },
+      onToggleOverview: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        const active = this.isoCamera.toggleOverviewMode();
+        this.hud.setOverviewActive(active);
+      },
+      onRotateCamera: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.isoCamera.rotate90();
       },
       onZoomIn: () => {
         this.juice.unlockAudio();
         this.juice.haptic('light');
         this.isoCamera.applyUserZoomDelta(1.18);
+        this.hud.setOverviewActive(false);
       },
       onZoomOut: () => {
         this.juice.unlockAudio();
         this.juice.haptic('light');
         this.isoCamera.applyUserZoomDelta(0.84);
+        this.hud.setOverviewActive(false);
       },
     });
 
@@ -393,12 +475,17 @@ class JapanHistoryAutomationGame {
           CAUSAL_TIMELINES,
           this.highestEraIndex,
           this.unlockedTriviaIds,
-          this.computeQuestMessage()
+          this.computeQuestMessage(),
+          this.getSelectedPolicyCards()
         );
       },
       onOpenQuizRequest: () => {
         this.juice.unlockAudio();
         this.openVipQuiz();
+      },
+      onOpenPolicyChoiceRequest: () => {
+        this.juice.unlockAudio();
+        this.openPolicyChoiceModal(false);
       },
       onOpenSettingsRequest: () => {
         this.juice.unlockAudio();
@@ -406,7 +493,8 @@ class JapanHistoryAutomationGame {
         this.joystick.reset();
         this.phase4Ui.openSettingsModal(
           this.juice.isSoundEnabled(),
-          this.juice.isHapticsEnabled()
+          this.juice.isHapticsEnabled(),
+          this.currentEraIndex
         );
       },
       onToggleSound: () => {
@@ -465,6 +553,65 @@ class JapanHistoryAutomationGame {
         this.phase4Ui.updateLiveBanners(this.vipVisitor.isActive(), this.feverRemainingSec);
         this.juice.playQuizCorrect();
         this.hud.showTriviaToast('🔥 3倍フィーバー（30秒）を発動しました！');
+      },
+      onDebugTriggerRush: () => {
+        this.juice.unlockAudio();
+        this.phase4Ui.closeAllModals();
+        this.joystick.reset();
+        this.addiction.forceTriggerRush();
+        this.juice.playRushFeverStart();
+        this.isoCamera.triggerShake(0.22, 0.3);
+        this.levelUpFx.trigger(
+          this.player.position.x,
+          this.player.position.z,
+          '⚡ 歴史ラッシュ ×2!',
+          0xffd15c,
+          '#fff4a3'
+        );
+        this.hud.showTriviaToast('⚡ 18コンボ＆歴史ラッシュ（12秒・全会心）が発動しました！');
+      },
+      onDebugSpawnTreasure: () => {
+        this.juice.unlockAudio();
+        this.phase4Ui.closeAllModals();
+        this.joystick.reset();
+        this.treasureSystem.forceSpawnNear(
+          this.player.position.x,
+          this.player.position.z,
+          this.world.clampWalkablePosition,
+          this.world.upgradeTentPos
+        );
+        this.juice.playVipAppear();
+        this.hud.showTriviaToast('🎁 黄金のお宝が近くに出現しました！歩いて回収しよう！');
+      },
+      onDebugSpawnRare: () => {
+        this.juice.unlockAudio();
+        this.phase4Ui.closeAllModals();
+        this.joystick.reset();
+        this.rareEncounter.forceSpawnNear(
+          this.player.position.x,
+          this.player.position.z,
+          this.world.clampWalkablePosition,
+          this.world.upgradeTentPos
+        );
+        const info = this.rareEncounter.getActiveInfo();
+        this.juice.playRareAppear();
+        this.hud.showTriviaToast(
+          info
+            ? `${info.icon} ${info.label}が出現！ダッシュ体当たりで追いかけよう！`
+            : '🐗 レア珍獣が出現しました！'
+        );
+      },
+      onDebugOpenPolicy: () => {
+        this.juice.unlockAudio();
+        this.openPolicyChoiceModal(true);
+      },
+      onDebugTriggerWeather: () => {
+        this.juice.unlockAudio();
+        this.phase4Ui.closeAllModals();
+        this.joystick.reset();
+        const toast = this.weatherSystem.forceTriggerNext();
+        this.juice.playWeatherShift();
+        this.hud.showTriviaToast(toast);
       },
       onDebugTestOffline: () => {
         this.juice.unlockAudio();
@@ -536,6 +683,20 @@ class JapanHistoryAutomationGame {
       this.juice.setHapticsEnabled(saved.hapticsEnabled);
       this.wallTriggeredInCurrentEra =
         saved.wallTriggeredInCurrentEra && this.currentEraIndex < ALL_ERAS.length - 1;
+      this.addiction.restoreMissionState(saved.microMissionIndex, saved.microMissionStreak);
+      if (saved.selectedPolicyIds) {
+        for (const pid of saved.selectedPolicyIds) {
+          if (getPolicyCardById(pid)) {
+            this.selectedPolicyIds.add(pid);
+          }
+        }
+      }
+      if (typeof saved.pendingPolicyPicks === 'number') {
+        this.pendingPolicyPicks = Math.max(0, saved.pendingPolicyPicks);
+      }
+      if (typeof saved.rareDefeatedCount === 'number') {
+        this.rareDefeatedCount = Math.max(0, saved.rareDefeatedCount);
+      }
     }
 
     // 初期時代（またはセーブ復元先時代）のワールド構築
@@ -543,6 +704,7 @@ class JapanHistoryAutomationGame {
     this.palette = new ToonMaterialPalette();
     this.assetManager = new AssetManager();
     this.scene.background = new THREE.Color(era.skyColor);
+    this.scene.fog = new THREE.FogExp2(era.skyColor, 0.0038);
 
     this.player = new PlayerController(this.palette, era, this.assetManager);
     this.player.setUpgradeLevels(this.carryLevel, this.speedLevel, this.gatherPowerLevel);
@@ -577,6 +739,10 @@ class JapanHistoryAutomationGame {
     );
     this.automation.setStaffUpgradeLevel(this.staffAbilityLevel);
     this.wallSystem = new WallBottleneckSystem(era, this.palette);
+    this.treasureSystem = new GoldenTreasureSystem(era, this.palette);
+    this.rareEncounter = new RareEncounterSystem(era, this.palette);
+    this.weatherSystem = new WeatherEventSystem(era);
+    this.recomputePolicyBuffs();
 
     if (saved) {
       this.world.restoreSavedState(
@@ -613,7 +779,10 @@ class JapanHistoryAutomationGame {
       this.era234System.group,
       this.currencySystem.group,
       this.automation.group,
-      this.wallSystem.group
+      this.wallSystem.group,
+      this.treasureSystem.group,
+      this.rareEncounter.group,
+      this.weatherSystem.group
     );
     this.hud.applyEraTheme(era);
     this.phase4Ui.syncSettingsToggles(
@@ -622,6 +791,7 @@ class JapanHistoryAutomationGame {
     );
 
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleActionKeyDown);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     window.addEventListener('pagehide', this.handlePageHide);
     this.syncCameraTerritoryZoom();
@@ -712,8 +882,14 @@ class JapanHistoryAutomationGame {
       this.era234System.group,
       this.currencySystem.group,
       this.automation.group,
-      this.wallSystem.group
+      this.wallSystem.group,
+      this.treasureSystem.group,
+      this.rareEncounter.group,
+      this.weatherSystem.group
     );
+    this.weatherSystem.dispose();
+    this.rareEncounter.dispose();
+    this.treasureSystem.dispose();
     this.wallSystem.dispose();
     this.automation.dispose();
     this.era234System.dispose();
@@ -725,6 +901,7 @@ class JapanHistoryAutomationGame {
     this.player.dispose();
     this.assetManager.dispose();
     this.palette.dispose();
+    this.addiction.onEraChanged(targetEra);
 
     // 新時代構築（キャラ＆スタッフのコア強化レベルは時代を超えて永続引継）
     this.currentEraIndex = nextIndex;
@@ -738,6 +915,7 @@ class JapanHistoryAutomationGame {
     this.jomonSellCooldown = 0;
     this.shipmentLoadCooldown = 0;
     this.materialInvestCooldown = 0;
+    this.recycleBoxCooldown = 0;
     this.stationInFlightInput.clear();
     this.stationInFlightSecondary.clear();
 
@@ -747,6 +925,9 @@ class JapanHistoryAutomationGame {
       this.assetManager.registerRuntimeAsset(entry.era, entry.id, entry.url);
     }
     this.scene.background = new THREE.Color(targetEra.skyColor);
+    this.scene.fog = new THREE.FogExp2(targetEra.skyColor, 0.0038);
+    this.sunLight.color.copy(this.sunLightBaseColor);
+    this.sunLight.intensity = 1.38;
 
     this.player = new PlayerController(this.palette, targetEra, this.assetManager);
     this.player.setUpgradeLevels(this.carryLevel, this.speedLevel, this.gatherPowerLevel);
@@ -784,6 +965,10 @@ class JapanHistoryAutomationGame {
     );
     this.automation.setStaffUpgradeLevel(this.staffAbilityLevel);
     this.wallSystem = new WallBottleneckSystem(targetEra, this.palette);
+    this.treasureSystem = new GoldenTreasureSystem(targetEra, this.palette);
+    this.rareEncounter = new RareEncounterSystem(targetEra, this.palette);
+    this.weatherSystem = new WeatherEventSystem(targetEra);
+    this.recomputePolicyBuffs();
 
     this.scene.add(
       this.player.group,
@@ -796,11 +981,17 @@ class JapanHistoryAutomationGame {
       this.era234System.group,
       this.currencySystem.group,
       this.automation.group,
-      this.wallSystem.group
+      this.wallSystem.group,
+      this.treasureSystem.group,
+      this.rareEncounter.group,
+      this.weatherSystem.group
     );
 
     this.hud.applyEraTheme(targetEra);
     this.hud.playEraFlash();
+    this.phase4Ui.syncCurrentEra(this.currentEraIndex);
+    this.isoCamera.setOverviewMode(false);
+    this.hud.setOverviewActive(false);
     if (!fromDrama) {
       this.juice.playPlotUnlock();
     }
@@ -835,6 +1026,20 @@ class JapanHistoryAutomationGame {
     this.isoCamera.resize(w, h);
   };
 
+  private readonly handleActionKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.repeat) return;
+    if (ev.code !== 'Space' && ev.code !== 'ShiftLeft' && ev.code !== 'ShiftRight') return;
+    const anyModalOpen =
+      this.hud.isUpgradeModalOpen() ||
+      this.dramaModal.isOpen() ||
+      this.phase4Ui.isAnyModalOpen();
+    if (anyModalOpen) return;
+    if (ev.code === 'Space') {
+      ev.preventDefault();
+    }
+    this.triggerPlayerDash();
+  };
+
   private readonly handleVisibilityChange = (): void => {
     if (document.visibilityState === 'hidden' && !this.suppressSave) {
       this.saveGameState();
@@ -860,15 +1065,50 @@ class JapanHistoryAutomationGame {
 
   private updateGameplay(dt: number): void {
     const era = this.getCurrentEra();
-
-    // 1. ジョイスティック入力（モーダル・時代進化ドラマ表示中は移動を止める）
     const anyModalOpen =
       this.hud.isUpgradeModalOpen() ||
       this.dramaModal.isOpen() ||
       this.phase4Ui.isAnyModalOpen();
+
+    const weatherEvent = this.weatherSystem.update(
+      anyModalOpen ? 0 : dt,
+      this.elapsedSec,
+      this.player.position.x,
+      this.player.position.z,
+      this.scene,
+      this.sunLight
+    );
+    if (weatherEvent.startedNow && weatherEvent.label) {
+      this.juice.playWeatherShift();
+      this.hud.showTriviaToast(weatherEvent.label);
+    }
+    const weatherBuffs = this.weatherSystem.getActiveBuffs();
+
+    this.addiction.setExternalModifiers({
+      rushDurationBonusSec: this.policyBuffs.rushDurationBonusSec,
+      comboTimerBonusSec: this.policyBuffs.comboTimerBonusSec,
+      rushChargeMult: this.policyBuffs.rushChargeMult,
+      rushIncomeBonus: this.policyBuffs.rushIncomeBonus,
+      critChanceBonus: this.policyBuffs.critChanceBonus,
+      superCritMult: this.policyBuffs.superCritMult,
+      weatherRushChargeMult: weatherBuffs.rushChargeMult,
+      weatherCritBonus: weatherBuffs.critBonus,
+    });
+    this.addiction.update(dt);
+    this.player.setExternalBoosts(
+      this.addiction.getPlayerSpeedMultiplier() *
+        this.policyBuffs.playerSpeedMult *
+        weatherBuffs.playerSpeedMult,
+      this.addiction.getSwingSpeedMultiplier() * weatherBuffs.swingSpeedMult,
+      this.addiction.getAuraIntensity(),
+      this.addiction.isRushActive()
+    );
+
+    // 1. ジョイスティック入力（モーダル・時代進化ドラマ表示中は移動を止める・3Dカメラ回転に追従）
+    const camAz = this.isoCamera.getCurrentAzimuth();
     const input = anyModalOpen
       ? { worldX: 0, worldZ: 0, magnitude: 0, active: false }
-      : this.joystick.getVector();
+      : this.joystick.getVector(camAz);
 
     let actionTarget: PlayerActionTarget | null = null;
     let era234Target: EraPlayerActionTarget | null = null;
@@ -898,80 +1138,30 @@ class JapanHistoryAutomationGame {
       input.worldX,
       input.worldZ,
       input.magnitude,
-      this.world.clampWalkablePosition
+      this.world.clampWalkablePosition,
+      camAz
     );
+    if (input.magnitude > 0.12 && this.isoCamera.isOverviewMode()) {
+      this.isoCamera.setOverviewMode(false);
+      this.hud.setOverviewActive(false);
+    }
 
     const px = this.player.position.x;
     const pz = this.player.position.z;
     this.sunLight.position.set(px + 12, 22, pz + 10);
     this.sunLight.target.position.set(px, 0, pz);
     const hitKind = this.player.consumeToolHit();
+    const gatherDmg = getGatherPowerDamage(this.gatherPowerLevel) * this.policyBuffs.gatherPowerMult;
+    const combinedRegrowMult = this.world.regrowMult * weatherBuffs.regrowMult;
 
     // 2. 収穫・狩猟・伐採・加工・納品/販売ループ（時代1: 縄文2ライン / 時代2〜4: 収穫→納品ハブ）
     if (era.id === 'jomon') {
-      this.jomonSystem.setRegrowMult(this.world.regrowMult);
+      this.jomonSystem.setRegrowMult(combinedRegrowMult);
       this.jomonSystem.setProcessSpeedMult(this.automation.buffs.automationSpeedMult);
 
       // 2a. イノシシ狩猟＆伐採（ToolAction 複数ヒット制・採取パワー反映）
-      const gatherDmg = getGatherPowerDamage(this.gatherPowerLevel);
-      if (hitKind === 'axe_chop' && actionTarget?.kind === 'axe_chop') {
-        const res = this.jomonSystem.damageTree(actionTarget.tree, px, pz, gatherDmg);
-        if (res.hit) {
-          this.juice.playAxeChopHit();
-        }
-        if (res.felled) {
-          this.juice.playTreeFall();
-          this.isoCamera.triggerShake(0.08, 0.12);
-          for (let d = 0; d < res.dropCount && !this.player.isFull(); d++) {
-            this.player.pushCargo(1, 'log');
-            this.player.getStackTopWorldPosition(this.tempVecA);
-            const offX = (d - (res.dropCount - 1) * 0.5) * 0.24;
-            const offZ = (d % 2 === 0 ? 1 : -1) * 0.16;
-            this.currencySystem.spawnFlyingItem({
-              kind: 'sheaf',
-              itemId: 'log',
-              startX: res.x + offX,
-              startY: 0.45,
-              startZ: res.z + offZ,
-              endX: this.tempVecA.x,
-              endY: this.tempVecA.y,
-              endZ: this.tempVecA.z,
-              trackPlayer: true,
-              targetOffsetY: 0.65 + this.player.getCarryCount() * 0.14,
-              arcHeight: 1.0 + d * 0.14,
-              duration: 0.21 + d * 0.04,
-            });
-          }
-        }
-      } else if (hitKind === 'spear_hunt' && actionTarget?.kind === 'spear_hunt') {
-        const res = this.jomonSystem.damageBoar(actionTarget.boar, px, pz, gatherDmg);
-        if (res.hit) {
-          this.juice.playSpearHit();
-        }
-        if (res.defeated) {
-          this.juice.playBoarDefeat();
-          this.isoCamera.triggerShake(0.09, 0.12);
-          for (let d = 0; d < res.dropCount && !this.player.isFull(); d++) {
-            this.player.pushCargo(res.value, 'raw_meat');
-            this.player.getStackTopWorldPosition(this.tempVecA);
-            const offX = (d - (res.dropCount - 1) * 0.5) * 0.24;
-            const offZ = (d % 2 === 0 ? 1 : -1) * 0.16;
-            this.currencySystem.spawnFlyingItem({
-              kind: 'sheaf',
-              itemId: 'raw_meat',
-              startX: res.x + offX,
-              startY: 0.35,
-              startZ: res.z + offZ,
-              endX: this.tempVecA.x,
-              endY: this.tempVecA.y,
-              endZ: this.tempVecA.z,
-              trackPlayer: true,
-              targetOffsetY: 0.65 + this.player.getCarryCount() * 0.14,
-              arcHeight: 0.95 + d * 0.14,
-              duration: 0.2 + d * 0.04,
-            });
-          }
-        }
+      if (hitKind && actionTarget && hitKind === actionTarget.kind) {
+        this.awardJomonTargetResult(actionTarget, px, pz, gatherDmg, era, false);
       }
 
       // 2b. 加工ステーション（焚き火調理場・製材場）の投入＆受取
@@ -994,9 +1184,10 @@ class JapanHistoryAutomationGame {
       ) {
         const served = this.jomonSystem.serveOneCookedMeat();
         if (served) {
-          this.jomonSellCooldown = 0.24;
+          this.jomonSellCooldown = 0.16;
           this.player.popCargoByItem('cooked_meat');
           this.juice.playDeliver();
+          this.registerGameplayAction('sell', px, pz, 'sell', 1);
           this.player.getStackTopWorldPosition(this.tempVecA);
 
           this.currencySystem.spawnFlyingItem({
@@ -1037,54 +1228,12 @@ class JapanHistoryAutomationGame {
       }
     } else {
       // 時代2〜4: 2ライン経済＋ToolAction採取・2素材合成・販売・大口出荷ループ
-      this.era234System.setRegrowMult(this.world.regrowMult);
+      this.era234System.setRegrowMult(combinedRegrowMult);
       this.era234System.setProcessSpeedMult(this.automation.buffs.automationSpeedMult);
 
       // 2a. 採掘・釣り・刈取・レーザー採取（複数ヒット制・採取パワー反映）
       if (hitKind && era234Target && hitKind === era234Target.kind) {
-        const gatherDmg = getGatherPowerDamage(this.gatherPowerLevel);
-        const res = this.era234System.damageNode(era234Target.node, px, pz, gatherDmg);
-        if (res.hit) {
-          if (hitKind === 'pickaxe_mine') {
-            this.juice.playPickaxeHit();
-          } else if (hitKind === 'laser_beam') {
-            this.juice.playLaserZap();
-          } else {
-            this.juice.playHarvest();
-          }
-        }
-        if (res.harvested) {
-          if (hitKind === 'pickaxe_mine') {
-            this.juice.playRockBreak();
-            this.isoCamera.triggerShake(0.08, 0.11);
-          } else if (hitKind === 'fishing_rod') {
-            this.juice.playFishCatch();
-          } else if (hitKind === 'laser_beam') {
-            this.juice.playCurrencyCollect();
-          } else {
-            this.juice.playHarvest();
-          }
-          for (let d = 0; d < res.dropCount && !this.player.isFull(); d++) {
-            this.player.pushCargo(res.value, res.itemId);
-            this.player.getStackTopWorldPosition(this.tempVecA);
-            const offX = (d - (res.dropCount - 1) * 0.5) * 0.24;
-            const offZ = (d % 2 === 0 ? 1 : -1) * 0.16;
-            this.currencySystem.spawnFlyingItem({
-              kind: 'sheaf',
-              itemId: res.itemId,
-              startX: res.x + offX,
-              startY: 0.42,
-              startZ: res.z + offZ,
-              endX: this.tempVecA.x,
-              endY: this.tempVecA.y,
-              endZ: this.tempVecA.z,
-              trackPlayer: true,
-              targetOffsetY: 0.65 + this.player.getCarryCount() * 0.14,
-              arcHeight: 0.98 + d * 0.14,
-              duration: 0.2 + d * 0.04,
-            });
-          }
-        }
+        this.awardEra234NodeHit(era234Target.node, hitKind, px, pz, gatherDmg, era, false);
       }
 
       // 2b. 加工ステーション（1素材・2素材合成＆受取）
@@ -1113,9 +1262,10 @@ class JapanHistoryAutomationGame {
           if (matchedItem) {
             const served = this.era234System.serveVendorItem(matchedItem);
             if (served) {
-              this.jomonSellCooldown = 0.22;
+              this.jomonSellCooldown = 0.15;
               this.player.popCargoByItem(matchedItem);
               this.juice.playDeliver();
+              this.registerGameplayAction('sell', px, pz, 'sell', 1);
               this.player.getStackTopWorldPosition(this.tempVecA);
 
               this.currencySystem.spawnFlyingItem({
@@ -1173,9 +1323,10 @@ class JapanHistoryAutomationGame {
         if (dDx * dDx + dDz * dDz <= 1.35 * 1.35) {
           const loaded = this.era234System.loadShipmentItem();
           if (loaded) {
-            this.shipmentLoadCooldown = 0.22;
+            this.shipmentLoadCooldown = 0.15;
             this.player.popCargoByItem(shipItem);
             this.juice.playDeliver();
+            this.registerGameplayAction('sell', px, pz, 'sell', loaded.departedNow ? 2 : 1);
             this.player.getStackTopWorldPosition(this.tempVecA);
             const eraIdAtLoad = era.id;
 
@@ -1250,18 +1401,20 @@ class JapanHistoryAutomationGame {
       }
     }
 
-    // 4. 立体通貨タワーからのマグネット連続回収（残量に応じてバッチ吸収）
+    // 4. 立体通貨タワーからのマグネット連続回収（残量に応じて高速バッチ吸収）
     this.magnetCooldown = Math.max(0, this.magnetCooldown - dt);
     const towerPos = this.currencySystem.getTowerPosition();
     const towerDistSq = (px - towerPos.x) ** 2 + (pz - towerPos.z) ** 2;
+    const magnetRadius =
+      2.15 * this.addiction.getMagnetRadiusMultiplier() * this.policyBuffs.dashRadiusMult;
     if (
-      towerDistSq <= 1.65 * 1.65 &&
+      towerDistSq <= magnetRadius * magnetRadius &&
       this.currencySystem.getTowerCount() > 0 &&
       this.magnetCooldown <= 0
     ) {
       const remaining = this.currencySystem.getTowerCount();
-      this.magnetCooldown = remaining > 20 ? 0.028 : 0.048;
-      const batch = Math.max(1, Math.ceil(remaining / 16));
+      this.magnetCooldown = remaining > 20 ? 0.022 : 0.038;
+      const batch = Math.max(1, Math.ceil(remaining / 14));
       const popped = this.currencySystem.popTowerBales(batch, this.tempVecA);
       if (popped > 0) {
         this.currencySystem.spawnFlyingItem({
@@ -1274,11 +1427,12 @@ class JapanHistoryAutomationGame {
           endZ: pz,
           trackPlayer: true,
           targetOffsetY: 0.68,
-          arcHeight: 0.9,
-          duration: 0.21,
+          arcHeight: 0.85,
+          duration: 0.17,
           onComplete: () => {
             this.currency += popped;
             this.juice.playCurrencyCollect();
+            this.registerGameplayAction('collect', this.player.position.x, this.player.position.z, 'earn', popped);
           },
         });
       }
@@ -1382,8 +1536,14 @@ class JapanHistoryAutomationGame {
     if (this.feverRemainingSec > 0) {
       this.feverRemainingSec = Math.max(0, this.feverRemainingSec - dt);
     }
-    const feverMult = this.feverRemainingSec > 0 ? 3.0 : 1.0;
-    this.automation.setFeverMultiplier(feverMult);
+    const baseFeverMult = this.feverRemainingSec > 0 ? 3.0 : 1.0;
+    const totalIncomeMult =
+      baseFeverMult *
+      this.addiction.getComboMultiplier() *
+      this.addiction.getRushIncomeMultiplier() *
+      this.policyBuffs.incomeMult *
+      weatherBuffs.incomeMult;
+    this.automation.setFeverMultiplier(totalIncomeMult);
 
     // VIP出現制御：初回は90秒経過＋初回マイルストーン達成後、2回目以降は120〜180秒間隔
     // 接近自動起動は行わず、VIP本体/吹き出しタップまたはHUD通知ボタンからのみクイズを開く
@@ -1401,7 +1561,11 @@ class JapanHistoryAutomationGame {
       }
     }
     this.vipVisitor.update(dt, this.elapsedSec);
-    this.phase4Ui.updateLiveBanners(this.vipVisitor.isActive(), this.feverRemainingSec);
+    this.phase4Ui.updateLiveBanners(
+      this.vipVisitor.isActive(),
+      this.feverRemainingSec,
+      this.pendingPolicyPicks
+    );
 
     this.automation.setWallState(this.wallSystem.getEfficiencyMultiplier(), this.checkWallBlocked);
     this.automation.update(dt, this.elapsedSec);
@@ -1417,12 +1581,108 @@ class JapanHistoryAutomationGame {
       }
     }
 
-    // 7. ワールド・縄文・時代2〜4・ボトルネック・通貨・祝福演出・カメラ・HUD 更新
+    // 7. ワールド・縄文・時代2〜4・ボトルネック・通貨・お宝・リサイクル箱・祝福演出・カメラ・HUD 更新
+    this.world.setRecycleHighlight(this.player.isFull());
     this.world.update(dt, this.elapsedSec, this.player.position);
     this.jomonSystem.update(dt, this.elapsedSec);
     this.era234System.update(dt, this.elapsedSec);
     this.wallSystem.update(dt, this.elapsedSec);
     this.currencySystem.update(dt, this.player.position, this.elapsedSec);
+    this.recycleBoxCooldown = Math.max(0, this.recycleBoxCooldown - dt);
+    if (!anyModalOpen && this.player.getCarryCount() > 0 && this.recycleBoxCooldown <= 0) {
+      const boxPos = this.world.recycleBoxPos;
+      const boxDx = px - boxPos.x;
+      const boxDz = pz - boxPos.z;
+      if (boxDx * boxDx + boxDz * boxDz <= 1.05 * 1.05) {
+        this.player.getStackTopWorldPosition(this.tempVecA);
+        const popped = this.player.popCargoEntry();
+        if (popped) {
+          this.recycleBoxCooldown = 0.09;
+          const salvage = this.computeSalvageValueForItem(popped.itemId, era);
+          const isLastItem = this.player.getCarryCount() === 0;
+          this.juice.playDeliver();
+          this.currencySystem.spawnFlyingItem({
+            kind: 'sheaf',
+            itemId: popped.itemId,
+            startX: this.tempVecA.x,
+            startY: this.tempVecA.y + 0.08,
+            startZ: this.tempVecA.z,
+            endX: boxPos.x,
+            endY: 0.72,
+            endZ: boxPos.z,
+            arcHeight: 0.9,
+            duration: 0.18,
+            onComplete: () => {
+              this.currency += salvage;
+              this.juice.playCurrencyCollect();
+              this.addiction.recordMissionProgress(
+                'earn',
+                salvage,
+                era,
+                this.world.getTerritoryMetrics().unlockedCount
+              );
+              if (isLastItem) {
+                this.levelUpFx.spawnPopText(boxPos.x, boxPos.z, '♻️ 換金完了!', '#80ffbf', {
+                  followPlayer: false,
+                  scaleMult: 0.88,
+                });
+              }
+              this.suppressSave = false;
+              this.saveGameState();
+            },
+          });
+        }
+      }
+    }
+    if (!anyModalOpen) {
+      const treasureRes = this.treasureSystem.update(
+        dt,
+        this.elapsedSec,
+        px,
+        pz,
+        this.world.clampWalkablePosition,
+        this.world.upgradeTentPos
+      );
+      if (treasureRes.collected) {
+        this.collectGoldenTreasure(treasureRes.x, treasureRes.z, px, pz);
+      }
+
+      const rareRes = this.rareEncounter.update(
+        dt,
+        this.elapsedSec,
+        px,
+        pz,
+        this.world.clampWalkablePosition,
+        this.world.upgradeTentPos,
+        magnetRadius
+      );
+      if (rareRes.justSpawned) {
+        const info = this.rareEncounter.getActiveInfo();
+        this.juice.playRareAppear();
+        if (info) {
+          this.hud.showTriviaToast(`${info.icon} ${info.label}が出現！ダッシュで追いかけろ！`);
+        }
+      }
+      if (rareRes.collectedTrailCoins > 0) {
+        const coinVal = Math.max(3, Math.round(6 * era.costScale * this.policyBuffs.incomeMult));
+        const gain = rareRes.collectedTrailCoins * coinVal;
+        this.currency += gain;
+        this.juice.playCurrencyCollect();
+        this.registerGameplayAction('collect', px, pz, 'earn', gain);
+      }
+      if (rareRes.hit) {
+        this.handleRareEncounterOutcome(
+          rareRes.hit,
+          rareRes.defeated,
+          rareRes.x,
+          rareRes.z,
+          rareRes.remainingHp,
+          rareRes.label,
+          px,
+          pz
+        );
+      }
+    }
     this.levelUpFx.update(dt, this.player.position);
     this.isoCamera.update(dt, this.player.position);
 
@@ -1476,8 +1736,10 @@ class JapanHistoryAutomationGame {
     this.hud.updateStats({
       eraIndex: this.currentEraIndex,
       currency: this.currency,
+      incomePerSec: this.automation.getEstimatedAutoIncomePerSec(),
       carryCount: this.player.getCarryCount(),
       maxCarry: this.player.getMaxCapacity(),
+      carrySalvageEstimate: this.player.getCarryCount() > 0 ? this.computeCarriedSalvageTotal(era) : 0,
       carryIconOverride,
       unlockedCount,
       totalPlots: era.plots.length,
@@ -1488,7 +1750,12 @@ class JapanHistoryAutomationGame {
       aiEnabled: this.aiAutoEnabled,
       nextEraName: nextEra ? nextEra.name : null,
       evolveDecisionTitle: nextEra ? era.wallEvent.decisionTitle : null,
+      microMission: this.addiction.getMicroMissionSnapshot(era, unlockedCount),
+      comboRush: this.addiction.getComboRushSnapshot(),
+      dashState: this.player.getDashHudState(),
+      weather: this.weatherSystem.getHudSnapshot(),
     });
+    this.hud.tick(dt);
   }
 
   /** 加工ステーション（入力ゾーン投入・出力ゾーン受取）とのプレイヤー相互作用 */
@@ -1507,10 +1774,11 @@ class JapanHistoryAutomationGame {
     ) {
       const entry = this.player.popCargoByItem(station.config.inputItem);
       if (entry) {
-        this.stationInteractCooldown = 0.08;
+        this.stationInteractCooldown = 0.06;
         const stationId = station.config.id;
         this.stationInFlightInput.set(stationId, inFlight + 1);
         this.juice.playDeliver();
+        this.registerGameplayAction('process_in', px, pz, 'process', 1);
         this.player.getStackTopWorldPosition(this.tempVecA);
         station.getTopInputWorldPos(this.tempVecB);
 
@@ -1555,10 +1823,11 @@ class JapanHistoryAutomationGame {
       ) {
         const entry = this.player.popCargoByItem(station.config.secondaryInputItem);
         if (entry) {
-          this.stationInteractCooldown = 0.08;
+          this.stationInteractCooldown = 0.06;
           const stationId = station.config.id;
           this.stationInFlightSecondary.set(stationId, inFlightSec + 1);
           this.juice.playDeliver();
+          this.registerGameplayAction('process_in', px, pz, 'process', 1);
           this.player.getStackTopWorldPosition(this.tempVecA);
           station.getTopSecondaryInputWorldPos(this.tempVecB);
 
@@ -1589,50 +1858,100 @@ class JapanHistoryAutomationGame {
     const outPos = station.config.outputZonePos;
     const outDx = px - outPos.x;
     const outDz = pz - outPos.z;
-    if (
-      outDx * outDx + outDz * outDz <= 0.95 * 0.95 &&
-      !this.player.isFull() &&
-      station.hasOutput()
-    ) {
-      if (station.popOutput()) {
-        this.stationInteractCooldown = 0.08;
-        this.juice.playHarvest();
-        station.getTopOutputWorldPos(this.tempVecB);
-        this.player.pushCargo(4, station.config.outputItem);
-        this.player.getStackTopWorldPosition(this.tempVecA);
+    if (outDx * outDx + outDz * outDz <= 0.95 * 0.95 && station.hasOutput()) {
+      const outItem = station.config.outputItem;
+      const isBuildMat = BUILD_MATERIAL_ITEMS.has(outItem);
+      const surplusBuildMat =
+        isBuildMat && this.player.countCargoByItem(outItem) >= this.getRemainingVisibleMaterialDemand(outItem);
 
-        this.currencySystem.spawnFlyingItem({
-          kind: 'sheaf',
-          itemId: station.config.outputItem,
-          startX: this.tempVecB.x,
-          startY: this.tempVecB.y,
-          startZ: this.tempVecB.z,
-          endX: this.tempVecA.x,
-          endY: this.tempVecA.y,
-          endZ: this.tempVecA.z,
-          trackPlayer: true,
-          targetOffsetY: 0.65 + this.player.getCarryCount() * 0.14,
-          arcHeight: 0.85,
-          duration: 0.19,
-        });
+      if (surplusBuildMat) {
+        if (station.popOutput()) {
+          this.stationInteractCooldown = 0.14;
+          const era = this.getCurrentEra();
+          const salvage = this.computeSalvageValueForItem(outItem, era);
+          this.currency += salvage;
+          this.juice.playCurrencyCollect();
+          this.addiction.recordMissionProgress(
+            'earn',
+            salvage,
+            era,
+            this.world.getTerritoryMetrics().unlockedCount
+          );
+          station.getTopOutputWorldPos(this.tempVecB);
+          this.currencySystem.spawnFlyingItem({
+            kind: 'bale',
+            startX: this.tempVecB.x,
+            startY: this.tempVecB.y + 0.1,
+            startZ: this.tempVecB.z,
+            endX: px,
+            endY: 0.72,
+            endZ: pz,
+            trackPlayer: true,
+            targetOffsetY: 0.68,
+            arcHeight: 0.9,
+            duration: 0.19,
+          });
+          this.levelUpFx.spawnPopText(
+            outPos.x,
+            outPos.z,
+            `♻️ 余剰換金 +${salvage.toLocaleString('ja-JP')}${era.currencyUnit}`,
+            '#80ffbf',
+            { followPlayer: false, scaleMult: 0.85 }
+          );
+          this.suppressSave = false;
+          this.saveGameState();
+        }
+      } else if (!this.player.isFull()) {
+        if (station.popOutput()) {
+          this.stationInteractCooldown = 0.06;
+          this.juice.playHarvest();
+          this.registerGameplayAction('process_out', px, pz, 'process', 1);
+          station.getTopOutputWorldPos(this.tempVecB);
+          this.player.pushCargo(4, outItem);
+          this.player.getStackTopWorldPosition(this.tempVecA);
+
+          this.currencySystem.spawnFlyingItem({
+            kind: 'sheaf',
+            itemId: outItem,
+            startX: this.tempVecB.x,
+            startY: this.tempVecB.y,
+            startZ: this.tempVecB.z,
+            endX: this.tempVecA.x,
+            endY: this.tempVecA.y,
+            endZ: this.tempVecA.z,
+            trackPlayer: true,
+            targetOffsetY: 0.65 + this.player.getCarryCount() * 0.14,
+            arcHeight: 0.85,
+            duration: 0.19,
+          });
+        }
       }
     }
   }
 
   /** パッドへ通貨投入を反映 */
-  private applyPadCurrencyInvestment(pad: ExpansionPadRuntime, spend: number): void {
+  private applyPadCurrencyInvestment(pad: ExpansionPadRuntime, spend: number, fromAi = false): void {
     const unlockedNow = this.world.investIntoPad(pad, spend);
-    this.handlePadInvestOutcome(pad, unlockedNow);
+    this.handlePadInvestOutcome(pad, unlockedNow, fromAi);
   }
 
   /** パッドへ資材投入を反映 */
-  private applyPadMaterialInvestment(pad: ExpansionPadRuntime, itemId: ItemId, amount: number): void {
+  private applyPadMaterialInvestment(pad: ExpansionPadRuntime, itemId: ItemId, amount: number, fromAi = false): void {
     const unlockedNow = this.world.investMaterialIntoPad(pad, itemId, amount);
-    this.handlePadInvestOutcome(pad, unlockedNow);
+    this.handlePadInvestOutcome(pad, unlockedNow, fromAi);
   }
 
   /** パッド投入後のセーブ保存および解放演出・縄文リソース同期 */
-  private handlePadInvestOutcome(pad: ExpansionPadRuntime, unlockedNow: boolean): void {
+  private handlePadInvestOutcome(pad: ExpansionPadRuntime, unlockedNow: boolean, fromAi = false): void {
+    if (!fromAi) {
+      this.registerGameplayAction(
+        unlockedNow ? 'unlock' : 'invest',
+        this.player.position.x,
+        this.player.position.z,
+        'invest',
+        1
+      );
+    }
     if (unlockedNow) {
       this.jomonSystem.syncUnlockedPlots(this.world.pads);
       this.unlockedTriviaIds.add(pad.config.id);
@@ -1645,10 +1964,393 @@ class JapanHistoryAutomationGame {
         this.aiAutoEnabled = true;
         this.hud.showTriviaToast('🤖 AIコア起動！全自動経営モードが ON になりました！');
       }
+
+      const unlockedTotal = this.world.getTerritoryMetrics().unlockedCount;
+      if (unlockedTotal === 1 || unlockedTotal === 3 || unlockedTotal === 5 || unlockedTotal === 8) {
+        this.grantPolicyPick();
+      }
     }
 
     this.suppressSave = false;
     this.saveGameState();
+  }
+
+  private getSelectedPolicyCards(): PolicyCardDef[] {
+    const out: PolicyCardDef[] = [];
+    this.selectedPolicyIds.forEach((id) => {
+      const card = getPolicyCardById(id);
+      if (card) out.push(card);
+    });
+    return out;
+  }
+
+  private recomputePolicyBuffs(): void {
+    this.policyBuffs = computePolicyBuffs(this.selectedPolicyIds);
+    this.player.setPolicyCarryBonus(this.policyBuffs.extraPlayerCarry);
+    this.automation.setPolicyBonuses({
+      staffSpeedMult: this.policyBuffs.staffSpeedMult,
+      extraStaffCarry: this.policyBuffs.extraStaffCarry,
+      automationSpeedMult: this.policyBuffs.processSpeedMult,
+    });
+    this.automation.computeBuffs();
+  }
+
+  private grantPolicyPick(toastText?: string): void {
+    if (this.selectedPolicyIds.size + this.pendingPolicyPicks >= ALL_POLICY_CARDS.length) {
+      return;
+    }
+    this.pendingPolicyPicks += 1;
+    this.juice.playVipAppear();
+    if (toastText) {
+      this.hud.showTriviaToast(toastText);
+    }
+    this.phase4Ui.updateLiveBanners(
+      this.vipVisitor.isActive(),
+      this.feverRemainingSec,
+      this.pendingPolicyPicks
+    );
+  }
+
+  private openPolicyChoiceModal(fromDebug = false): void {
+    if (this.hud.isUpgradeModalOpen() || this.dramaModal.isOpen()) return;
+    if (!fromDebug && this.pendingPolicyPicks <= 0) return;
+
+    const era = this.getCurrentEra();
+    let choices = rollPolicyChoices(era.id, this.selectedPolicyIds, 3);
+    if (choices.length === 0) {
+      choices = ALL_POLICY_CARDS.slice(0, 3);
+    }
+
+    this.joystick.reset();
+    this.phase4Ui.openPolicyModal(choices, era, (card) => {
+      this.selectedPolicyIds.add(card.id);
+      if (this.pendingPolicyPicks > 0) {
+        this.pendingPolicyPicks -= 1;
+      }
+      this.recomputePolicyBuffs();
+      this.juice.playPolicyPick();
+      this.isoCamera.triggerShake(0.16, 0.22);
+      this.levelUpFx.trigger(
+        this.player.position.x,
+        this.player.position.z,
+        `${card.icon} ${card.title}!`,
+        0xc084fc,
+        '#ffe8a3'
+      );
+      this.hud.showTriviaToast(`💡 歴史のひらめき【${card.title}】習得！（${card.effectSummary}）`);
+      this.phase4Ui.updateLiveBanners(
+        this.vipVisitor.isActive(),
+        this.feverRemainingSec,
+        this.pendingPolicyPicks
+      );
+      this.suppressSave = false;
+      this.saveGameState();
+    });
+  }
+
+  /** 疾風ダッシュ＆一括収集衝撃波を発動 */
+  private triggerPlayerDash(): boolean {
+    const anyModalOpen =
+      this.hud.isUpgradeModalOpen() ||
+      this.dramaModal.isOpen() ||
+      this.phase4Ui.isAnyModalOpen();
+    if (anyModalOpen) return false;
+
+    const era = this.getCurrentEra();
+    const camAz = this.isoCamera.getCurrentAzimuth();
+    const input = this.joystick.getVector(camAz);
+    const rushCdFactor = this.addiction.isRushActive() ? 0.55 : 1.0;
+    const cooldownSec = 4.5 * this.policyBuffs.dashCooldownMult * rushCdFactor;
+
+    const activated = this.player.triggerDash(
+      input.worldX,
+      input.worldZ,
+      cooldownSec,
+      this.policyBuffs.dashRadiusMult
+    );
+    if (!activated) return false;
+
+    this.juice.unlockAudio();
+    this.juice.playDashBurst();
+    this.isoCamera.triggerShake(0.11, 0.14);
+
+    const px = this.player.position.x;
+    const pz = this.player.position.z;
+    const radiusMult = this.policyBuffs.dashRadiusMult;
+    const gatherDmg = getGatherPowerDamage(this.gatherPowerLevel) * this.policyBuffs.gatherPowerMult;
+
+    this.registerGameplayAction('dash', px, pz);
+
+    // 1. 周囲の採取対象へ一斉衝撃波ヒット（最大3体）
+    const aoeRadius = 2.8 * radiusMult;
+    if (era.id === 'jomon') {
+      const targets = this.jomonSystem.collectDashTargetsInRadius(px, pz, aoeRadius, 3);
+      for (let i = 0; i < targets.length; i++) {
+        const t = targets[i];
+        if (t) this.awardJomonTargetResult(t, px, pz, gatherDmg, era, true);
+      }
+    } else {
+      const nodes = this.era234System.collectDashNodesInRadius(px, pz, aoeRadius, 3);
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (n) this.awardEra234NodeHit(n, n.toolKind, px, pz, gatherDmg, era, true);
+      }
+    }
+
+    // 2. レア珍獣・レアキャラへの体当たり判定
+    const rareHit = this.rareEncounter.tryDashHit(px, pz, 3.0 * radiusMult);
+    if (rareHit.hit) {
+      this.handleRareEncounterOutcome(
+        rareHit.hit,
+        rareHit.defeated,
+        rareHit.x,
+        rareHit.z,
+        rareHit.remainingHp,
+        rareHit.label,
+        px,
+        pz
+      );
+    }
+
+    // 3. 広域マグネット吸引（周囲の落下ミニコイン＋通貨タワー1バッチ吸収）
+    const vacuumRadius = 5.5 * radiusMult;
+    const vacuumCoins = this.rareEncounter.vacuumAllTrailCoins(px, pz, vacuumRadius);
+    if (vacuumCoins > 0) {
+      const coinVal = Math.max(3, Math.round(6 * era.costScale * this.policyBuffs.incomeMult));
+      const gain = vacuumCoins * coinVal;
+      this.currency += gain;
+      this.juice.playCurrencyCollect();
+      this.registerGameplayAction('collect', px, pz, 'earn', gain);
+    }
+
+    const towerPos = this.currencySystem.getTowerPosition();
+    if (
+      this.currencySystem.getTowerCount() > 0 &&
+      (px - towerPos.x) ** 2 + (pz - towerPos.z) ** 2 <= vacuumRadius * vacuumRadius
+    ) {
+      const remaining = this.currencySystem.getTowerCount();
+      const batch = Math.max(1, Math.ceil(remaining / 8));
+      const popped = this.currencySystem.popTowerBales(batch, this.tempVecA);
+      if (popped > 0) {
+        this.currencySystem.spawnFlyingItem({
+          kind: 'bale',
+          startX: this.tempVecA.x,
+          startY: this.tempVecA.y,
+          startZ: this.tempVecA.z,
+          endX: px,
+          endY: 0.72,
+          endZ: pz,
+          trackPlayer: true,
+          targetOffsetY: 0.68,
+          arcHeight: 1.0,
+          duration: 0.18,
+          onComplete: () => {
+            this.currency += popped;
+            this.juice.playCurrencyCollect();
+            this.registerGameplayAction('collect', this.player.position.x, this.player.position.z, 'earn', popped);
+          },
+        });
+      }
+    }
+
+    return true;
+  }
+
+  private awardJomonTargetResult(
+    actionTarget: PlayerActionTarget,
+    px: number,
+    pz: number,
+    gatherDmg: number,
+    era: EraConfig,
+    isDashAoE: boolean
+  ): void {
+    if (actionTarget.kind === 'axe_chop') {
+      const res = this.jomonSystem.damageTree(actionTarget.tree, px, pz, gatherDmg);
+      if (res.hit) {
+        this.juice.playAxeChopHit();
+      }
+      if (res.felled) {
+        this.juice.playTreeFall();
+        this.isoCamera.triggerShake(0.08, 0.12);
+        this.deliverGatherDrops('log', res.dropCount, 1, res.x, res.z, 0.45, era, px, pz, isDashAoE);
+      }
+    } else {
+      const res = this.jomonSystem.damageBoar(actionTarget.boar, px, pz, gatherDmg);
+      if (res.hit) {
+        this.juice.playSpearHit();
+      }
+      if (res.defeated) {
+        this.juice.playBoarDefeat();
+        this.isoCamera.triggerShake(0.09, 0.12);
+        this.deliverGatherDrops(
+          'raw_meat',
+          res.dropCount,
+          res.value,
+          res.x,
+          res.z,
+          0.35,
+          era,
+          px,
+          pz,
+          isDashAoE
+        );
+      }
+    }
+  }
+
+  private awardEra234NodeHit(
+    node: EraResourceNode,
+    hitKind: ToolActionKind,
+    px: number,
+    pz: number,
+    gatherDmg: number,
+    era: EraConfig,
+    isDashAoE: boolean
+  ): void {
+    const res = this.era234System.damageNode(node, px, pz, gatherDmg);
+    if (res.hit) {
+      if (hitKind === 'pickaxe_mine') {
+        this.juice.playPickaxeHit();
+      } else if (hitKind === 'laser_beam') {
+        this.juice.playLaserZap();
+      } else {
+        this.juice.playHarvest();
+      }
+    }
+    if (res.harvested) {
+      if (hitKind === 'pickaxe_mine') {
+        this.juice.playRockBreak();
+        this.isoCamera.triggerShake(0.08, 0.11);
+      } else if (hitKind === 'fishing_rod') {
+        this.juice.playFishCatch();
+      } else if (hitKind === 'laser_beam') {
+        this.juice.playCurrencyCollect();
+      } else {
+        this.juice.playHarvest();
+      }
+      this.deliverGatherDrops(
+        res.itemId,
+        res.dropCount,
+        res.value,
+        res.x,
+        res.z,
+        0.42,
+        era,
+        px,
+        pz,
+        isDashAoE
+      );
+    }
+  }
+
+  private deliverGatherDrops(
+    itemId: ItemId,
+    baseDropCount: number,
+    unitValue: number,
+    originX: number,
+    originZ: number,
+    originY: number,
+    era: EraConfig,
+    px: number,
+    pz: number,
+    isDashAoE: boolean
+  ): void {
+    const totalDrops = this.rollCritDrops(baseDropCount, originX, originZ);
+    for (let d = 0; d < totalDrops; d++) {
+      if (!this.player.isFull()) {
+        this.player.pushCargo(unitValue, itemId);
+        this.player.getStackTopWorldPosition(this.tempVecA);
+        const offX = (d - (totalDrops - 1) * 0.5) * 0.24;
+        const offZ = (d % 2 === 0 ? 1 : -1) * 0.16;
+        this.currencySystem.spawnFlyingItem({
+          kind: 'sheaf',
+          itemId,
+          startX: originX + offX,
+          startY: originY,
+          startZ: originZ + offZ,
+          endX: this.tempVecA.x,
+          endY: this.tempVecA.y,
+          endZ: this.tempVecA.z,
+          trackPlayer: true,
+          targetOffsetY: 0.65 + this.player.getCarryCount() * 0.14,
+          arcHeight: 0.96 + d * 0.12,
+          duration: 0.19 + d * 0.03,
+        });
+      } else if (d >= baseDropCount || isDashAoE) {
+        this.grantOverflowCritBonus(era, unitValue);
+      }
+    }
+    this.registerGameplayAction('gather', px, pz, 'gather', 1);
+  }
+
+  private handleRareEncounterOutcome(
+    hit: boolean,
+    defeated: boolean,
+    rx: number,
+    rz: number,
+    remainingHp: number,
+    label: string,
+    px: number,
+    pz: number
+  ): void {
+    if (!hit) return;
+    this.juice.playRareHit(remainingHp);
+    if (!defeated) {
+      this.isoCamera.triggerShake(0.11, 0.14);
+      this.levelUpFx.spawnPopText(rx, rz, `💥 ${label} 残${remainingHp}!`, '#ffe066', {
+        followPlayer: false,
+        scaleMult: 0.92,
+      });
+      return;
+    }
+
+    const era = this.getCurrentEra();
+    const { unlockedCount } = this.world.getTerritoryMetrics();
+    const reward = Math.max(
+      40,
+      Math.round(72 * era.costScale * (1 + unlockedCount * 0.4) * this.policyBuffs.incomeMult)
+    );
+    this.currency += reward;
+    this.rareDefeatedCount += 1;
+    this.juice.playJackpot();
+    this.isoCamera.triggerShake(0.24, 0.34);
+    this.levelUpFx.trigger(
+      px,
+      pz,
+      `🏆 ${label}撃破 +${reward.toLocaleString('ja-JP')}!`,
+      0xffd43b,
+      '#fff4a3'
+    );
+    this.spawnCurrencyFountain(rx, rz, px, pz, 12);
+    this.registerGameplayAction('rare_defeat', px, pz, 'earn', reward);
+    this.grantPolicyPick(`💡 ${label}撃破！歴史のひらめきを獲得！`);
+    this.suppressSave = false;
+    this.saveGameState();
+  }
+
+  private spawnCurrencyFountain(
+    startX: number,
+    startZ: number,
+    endX: number,
+    endZ: number,
+    count: number
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2;
+      this.currencySystem.spawnFlyingItem({
+        kind: 'bale',
+        startX: startX + Math.cos(angle) * 0.48,
+        startY: 0.62,
+        startZ: startZ + Math.sin(angle) * 0.48,
+        endX,
+        endY: 0.75,
+        endZ,
+        trackPlayer: true,
+        targetOffsetY: 0.7,
+        arcHeight: 1.45 + (i % 3) * 0.22,
+        duration: 0.22 + i * 0.025,
+      });
+    }
   }
 
   /** 令和・未来「AIコア（全自動経営モード）」：遠隔回収＆最適投資を自動実行 */
@@ -1703,7 +2405,7 @@ class JapanHistoryAutomationGame {
               arcHeight: 1.7,
               duration: 0.28,
               onComplete: () => {
-                this.applyPadMaterialInvestment(pad, 'precision_unit', 1);
+                this.applyPadMaterialInvestment(pad, 'precision_unit', 1, true);
               },
             });
             break;
@@ -1740,7 +2442,7 @@ class JapanHistoryAutomationGame {
             arcHeight: 1.8,
             duration: 0.25,
             onComplete: () => {
-              if (cheapestPad) this.applyPadCurrencyInvestment(cheapestPad, spend);
+              if (cheapestPad) this.applyPadCurrencyInvestment(cheapestPad, spend, true);
             },
           });
           return;
@@ -1798,6 +2500,7 @@ class JapanHistoryAutomationGame {
   private updateOffscreenGuides(era: EraConfig, px: number, pz: number): void {
     this.guideTargetsScratch.length = 0;
 
+    const treasurePos = this.treasureSystem.getActivePosition();
     let nearestVisiblePad: ExpansionPadRuntime | null = null;
     let nearestVisibleDistSq = Infinity;
     let nearestAffordablePad: ExpansionPadRuntime | null = null;
@@ -1837,8 +2540,29 @@ class JapanHistoryAutomationGame {
     const isJomon = era.id === 'jomon';
     const campfire = this.jomonSystem.campfireStation;
     const sawmill = this.jomonSystem.sawmillStation;
+    const rareInfo = this.rareEncounter.getActiveInfo();
 
-    if (isJomon) {
+    if (rareInfo) {
+      primary = this.setGuideSlot(
+        0,
+        'guide_rare',
+        rareInfo.x,
+        rareInfo.z,
+        rareInfo.icon,
+        rareInfo.label,
+        '#ffd43b'
+      );
+    } else if (treasurePos) {
+      primary = this.setGuideSlot(
+        0,
+        'guide_treasure',
+        treasurePos.x,
+        treasurePos.z,
+        '🎁',
+        '黄金お宝',
+        '#ffd43b'
+      );
+    } else if (isJomon) {
       if (this.player.hasCargoItem('cooked_meat')) {
         primary = this.setGuideSlot(
           0,
@@ -1849,7 +2573,7 @@ class JapanHistoryAutomationGame {
           '交換所',
           '#ff9f43'
         );
-      } else if (this.player.hasCargoItem('raw_meat') && campfire) {
+      } else if (this.player.hasCargoItem('raw_meat') && campfire?.canAcceptInput()) {
         primary = this.setGuideSlot(
           0,
           'guide_campfire_in',
@@ -1859,7 +2583,7 @@ class JapanHistoryAutomationGame {
           '焚き火',
           '#ff6b4a'
         );
-      } else if (this.player.hasCargoItem('log') && sawmill) {
+      } else if (this.player.hasCargoItem('log') && sawmill?.canAcceptInput()) {
         primary = this.setGuideSlot(
           0,
           'guide_sawmill_in',
@@ -1878,6 +2602,16 @@ class JapanHistoryAutomationGame {
           '🏗️',
           nearestLumberPad.config.name,
           '#ffd15c'
+        );
+      } else if (this.player.isFull()) {
+        primary = this.setGuideSlot(
+          0,
+          'guide_recycle',
+          this.world.recycleBoxPos.x,
+          this.world.recycleBoxPos.z,
+          '♻️',
+          'リサイクル箱',
+          '#52f09a'
         );
       } else if (this.currencySystem.getTowerCount() > 0 && this.player.getCarryCount() === 0) {
         const tp = this.currencySystem.getTowerPosition();
@@ -2054,27 +2788,39 @@ class JapanHistoryAutomationGame {
       }
 
       if (!primary) {
-        const zones = this.era234System.getZoneCenters();
-        if (nearestBuildMatPad && this.currency >= nearestBuildMatPad.remainingCost) {
+        if (this.player.isFull()) {
           primary = this.setGuideSlot(
             0,
-            'guide_build_gather',
-            zones.buildGather.x,
-            zones.buildGather.z,
-            zones.buildGather.icon,
-            zones.buildGather.label,
-            '#6ee787'
+            'guide_recycle',
+            this.world.recycleBoxPos.x,
+            this.world.recycleBoxPos.z,
+            '♻️',
+            'リサイクル箱',
+            '#52f09a'
           );
         } else {
-          primary = this.setGuideSlot(
-            0,
-            'guide_primary_gather',
-            zones.primaryGather.x,
-            zones.primaryGather.z,
-            zones.primaryGather.icon,
-            zones.primaryGather.label,
-            '#7dd3fc'
-          );
+          const zones = this.era234System.getZoneCenters();
+          if (nearestBuildMatPad && this.currency >= nearestBuildMatPad.remainingCost) {
+            primary = this.setGuideSlot(
+              0,
+              'guide_build_gather',
+              zones.buildGather.x,
+              zones.buildGather.z,
+              zones.buildGather.icon,
+              zones.buildGather.label,
+              '#6ee787'
+            );
+          } else {
+            primary = this.setGuideSlot(
+              0,
+              'guide_primary_gather',
+              zones.primaryGather.x,
+              zones.primaryGather.z,
+              zones.primaryGather.icon,
+              zones.primaryGather.label,
+              '#7dd3fc'
+            );
+          }
         }
       }
     }
@@ -2326,8 +3072,16 @@ class JapanHistoryAutomationGame {
     }
 
     if (!silent) {
+      const nowMs = performance.now();
+      if (nowMs - this.lastUpgradePurchaseTime <= 2200) {
+        this.upgradeStreakCount = Math.min(10, this.upgradeStreakCount + 1);
+      } else {
+        this.upgradeStreakCount = 0;
+      }
+      this.lastUpgradePurchaseTime = nowMs;
+
       if (purchasedCoreId) {
-        this.juice.playLevelUp();
+        this.juice.playLevelUp(this.upgradeStreakCount);
         const vfx = getLevelUpVfxSpec(purchasedCoreId, purchasedCoreNewLv);
         this.levelUpFx.trigger(
           this.player.position.x,
@@ -2339,11 +3093,250 @@ class JapanHistoryAutomationGame {
       } else {
         this.juice.playPlotUnlock();
       }
+      this.registerGameplayAction(
+        'upgrade',
+        this.player.position.x,
+        this.player.position.z,
+        'upgrade',
+        1
+      );
     }
     if (this.hud.isUpgradeModalOpen()) {
       const key = this.buildUpgradeRows(this.upgradeRowsScratch);
       this.hud.syncUpgradeModal(this.upgradeRowsScratch, key, this.currency, true);
     }
+    this.suppressSave = false;
+    this.saveGameState();
+  }
+
+  /** 会心ドロップ倍率判定（通常22%で×2・5%で×3、歴史ラッシュ中は100%会心！） */
+  private rollCritDrops(baseDrops: number, worldX: number, worldZ: number): number {
+    const safeBase = Math.max(1, baseDrops);
+    const { critChance, superCritChance } = this.addiction.getCritRates();
+    const r = Math.random();
+    if (r < superCritChance) {
+      this.juice.playCritDrop(true);
+      this.isoCamera.triggerShake(0.14, 0.16);
+      this.levelUpFx.spawnPopText(worldX, worldZ, '🌟 超大漁 ×3!', '#ffe066', {
+        followPlayer: false,
+        scaleMult: 0.96,
+      });
+      return safeBase * 3;
+    }
+    if (r < critChance) {
+      this.juice.playCritDrop(false);
+      this.levelUpFx.spawnPopText(worldX, worldZ, '💥 会心 ×2!', '#ffdf70', {
+        followPlayer: false,
+        scaleMult: 0.88,
+      });
+      return safeBase * 2;
+    }
+    return safeBase;
+  }
+
+  /** 背中が満タン時に溢れた会心ドロップを通貨ボーナスへ即変換 */
+  private grantOverflowCritBonus(era: EraConfig, baseUnitValue: number): void {
+    const bonus = Math.max(
+      1,
+      Math.round(
+        baseUnitValue * this.addiction.getComboMultiplier() * this.addiction.getRushIncomeMultiplier()
+      )
+    );
+    this.currency += bonus;
+    this.addiction.recordMissionProgress(
+      'earn',
+      bonus,
+      era,
+      this.world.getTerritoryMetrics().unlockedCount
+    );
+  }
+
+  /** コンボ・ラッシュゲージ・連続プチミッションを一元更新し、演出を発火 */
+  private registerGameplayAction(
+    actionKind: GameplayActionKind,
+    px: number,
+    pz: number,
+    missionKind?: MicroMissionKind,
+    missionDelta = 1
+  ): void {
+    const era = this.getCurrentEra();
+    const { unlockedCount } = this.world.getTerritoryMetrics();
+    const res = this.addiction.registerAction(actionKind, missionDelta);
+
+    if (res.rushTriggered) {
+      this.juice.playRushFeverStart();
+      this.isoCamera.triggerShake(0.22, 0.3);
+      this.levelUpFx.trigger(px, pz, '⚡ 歴史ラッシュ ×2!', 0xffd15c, '#fff4a3');
+    } else if (res.tierUp && res.tierLabel) {
+      this.juice.playComboTier(res.comboTier);
+      this.levelUpFx.spawnPopText(
+        px,
+        pz,
+        `🔥 ${res.comboCount} COMBO ×${res.comboMult.toFixed(1)}!`,
+        '#7ef4ff',
+        { followPlayer: true, scaleMult: 0.9 }
+      );
+    }
+
+    if (missionKind) {
+      const mRes = this.addiction.recordMissionProgress(missionKind, missionDelta, era, unlockedCount);
+      if (mRes.cleared) {
+        this.onMicroMissionCleared(mRes.reward, px, pz, era);
+      }
+    }
+    if (res.comboCount > 0) {
+      const comboRes = this.addiction.recordMissionProgress('combo', 1, era, unlockedCount);
+      if (comboRes.cleared) {
+        this.onMicroMissionCleared(comboRes.reward, px, pz, era);
+      }
+    }
+  }
+
+  private onMicroMissionCleared(reward: number, px: number, pz: number, era: EraConfig): void {
+    this.juice.playMissionComplete();
+    this.currency += reward;
+    const rushFromMission = this.addiction.addRushCharge(25);
+    this.levelUpFx.spawnPopText(
+      px,
+      pz,
+      `🎉 達成 +${reward.toLocaleString('ja-JP')}${era.currencyUnit}!`,
+      '#ffe270',
+      { followPlayer: true, scaleMult: 0.94 }
+    );
+    const fxCount = 6;
+    for (let i = 0; i < fxCount; i++) {
+      const angle = (i / fxCount) * Math.PI * 2;
+      this.currencySystem.spawnFlyingItem({
+        kind: 'bale',
+        startX: px + Math.cos(angle) * 1.15,
+        startY: 1.05,
+        startZ: pz + Math.sin(angle) * 1.15,
+        endX: px,
+        endY: 0.72,
+        endZ: pz,
+        trackPlayer: true,
+        targetOffsetY: 0.68,
+        arcHeight: 1.05,
+        duration: 0.24 + i * 0.02,
+      });
+    }
+    if (rushFromMission) {
+      this.juice.playRushFeverStart();
+      this.isoCamera.triggerShake(0.22, 0.3);
+      this.levelUpFx.trigger(px, pz, '⚡ 歴史ラッシュ ×2!', 0xffd15c, '#fff4a3');
+    }
+    this.suppressSave = false;
+    this.saveGameState();
+  }
+
+  /** 黄金のラッキーお宝回収時のジャックポット＆スピードブースト＆ラッシュ大量充填 */
+  private collectGoldenTreasure(tx: number, tz: number, px: number, pz: number): void {
+    const era = this.getCurrentEra();
+    const { unlockedCount } = this.world.getTerritoryMetrics();
+    const reward = Math.max(25, Math.round(40 * era.costScale * (1 + unlockedCount * 0.35)));
+    this.currency += reward;
+    this.addiction.grantLuckySpeedBoost(6.0);
+    this.juice.playJackpot();
+    this.isoCamera.triggerShake(0.2, 0.28);
+    this.levelUpFx.trigger(
+      px,
+      pz,
+      `🎁 大当たり +${reward.toLocaleString('ja-JP')}!`,
+      0xffd43b,
+      '#fff4a3'
+    );
+
+    const fountainCount = 10;
+    for (let i = 0; i < fountainCount; i++) {
+      const angle = (i / fountainCount) * Math.PI * 2;
+      this.currencySystem.spawnFlyingItem({
+        kind: 'bale',
+        startX: tx + Math.cos(angle) * 0.45,
+        startY: 0.6,
+        startZ: tz + Math.sin(angle) * 0.45,
+        endX: px,
+        endY: 0.75,
+        endZ: pz,
+        trackPlayer: true,
+        targetOffsetY: 0.7,
+        arcHeight: 1.45 + (i % 3) * 0.22,
+        duration: 0.22 + i * 0.025,
+      });
+    }
+
+    this.registerGameplayAction('treasure', px, pz, 'treasure', 1);
+    this.addiction.recordMissionProgress('earn', reward, era, unlockedCount);
+    this.hud.showTriviaToast(
+      `🎁 黄金のお宝発見！+${era.currencyIcon} ${reward.toLocaleString('ja-JP')}${era.currencyUnit} ＆ 6秒間スピードUP！`
+    );
+    this.suppressSave = false;
+    this.saveGameState();
+  }
+
+  /** 不要アイテム・余剰資材の換金単価（通常販売より控えめで詰み解消＋損しないバランス） */
+  private computeSalvageValueForItem(itemId: ItemId, era: EraConfig): number {
+    const unit = RAW_SALVAGE_ITEMS.has(itemId) ? 1 : 2;
+    return Math.max(unit, Math.round(unit * era.costScale));
+  }
+
+  private computeCarriedSalvageTotal(era: EraConfig): number {
+    return this.player.sumCarriedValues((itemId) => this.computeSalvageValueForItem(itemId, era));
+  }
+
+  /** 表示中かつ未解放の全拡張パッドにおける指定建築資材の総残数を取得 */
+  private getRemainingVisibleMaterialDemand(itemId: ItemId): number {
+    let needed = 0;
+    for (let i = 0; i < this.world.pads.length; i++) {
+      const pad = this.world.pads[i];
+      if (!pad || !pad.visible || pad.unlocked) continue;
+      needed += pad.remainingMaterials[itemId] ?? 0;
+    }
+    return needed;
+  }
+
+  /** 上部HUD「背中」ピルからのワンタップ換金整理（全アイテムを安全に処分して少額換金） */
+  private recycleAllCarriedCargo(): void {
+    const count = this.player.getCarryCount();
+    if (count <= 0) return;
+
+    this.juice.unlockAudio();
+    const era = this.getCurrentEra();
+    const totalSalvage = this.computeCarriedSalvageTotal(era);
+    const px = this.player.position.x;
+    const pz = this.player.position.z;
+    const { unlockedCount } = this.world.getTerritoryMetrics();
+
+    this.player.clearCargo();
+    this.currency += totalSalvage;
+    this.juice.playCurrencyCollect();
+    this.addiction.recordMissionProgress('earn', totalSalvage, era, unlockedCount);
+    this.levelUpFx.spawnPopText(
+      px,
+      pz,
+      `♻️ 整理 +${totalSalvage.toLocaleString('ja-JP')}${era.currencyUnit}`,
+      '#80ffbf',
+      { followPlayer: true, scaleMult: 0.9 }
+    );
+
+    const fxCount = Math.min(6, count);
+    for (let i = 0; i < fxCount; i++) {
+      const angle = (i / fxCount) * Math.PI * 2;
+      this.currencySystem.spawnFlyingItem({
+        kind: 'bale',
+        startX: px,
+        startY: 0.9,
+        startZ: pz,
+        endX: px + Math.cos(angle) * 0.9,
+        endY: 0.15,
+        endZ: pz + Math.sin(angle) * 0.9,
+        arcHeight: 0.75,
+        duration: 0.22 + i * 0.02,
+      });
+    }
+
+    this.hud.showTriviaToast(
+      `♻️ 背中の荷物（${count}個）を整理して +${era.currencyIcon} ${totalSalvage.toLocaleString('ja-JP')}${era.currencyUnit} に換金しました！`
+    );
     this.suppressSave = false;
     this.saveGameState();
   }
@@ -2354,6 +3347,7 @@ class JapanHistoryAutomationGame {
     const baseGridDist =
       era.id === 'jomon' ? 4.4 : era.id === 'edo' ? 5.2 : era.id === 'meiji' ? 6.0 : 6.8;
     this.isoCamera.updateTerritoryScale(era.cameraBaseZoom, unlockedCount, maxGridDist, baseGridDist);
+    this.isoCamera.setOverviewZoomForEra(era.mapHalfExtentTiles);
   }
 
   private computeQuestMessage(): string {
@@ -2583,12 +3577,20 @@ class JapanHistoryAutomationGame {
     this.feverRemainingSec = 0;
     this.lastQuizId = null;
     this.autoSaveTimer = 5;
+    this.upgradeStreakCount = 0;
+    this.lastUpgradePurchaseTime = 0;
+    this.selectedPolicyIds.clear();
+    this.pendingPolicyPicks = 0;
+    this.rareDefeatedCount = 0;
+    this.addiction.restoreMissionState(0, 0);
 
+    this.isoCamera.resetAzimuth();
+    this.player.resetDash();
     this.switchEra(0, false, true);
     this.playElapsedSec = 0;
     this.vipCooldownRemaining = 0;
     this.automation.setFeverMultiplier(1.0);
-    this.phase4Ui.updateLiveBanners(false, 0);
+    this.phase4Ui.updateLiveBanners(false, 0, 0);
     this.hud.showTriviaToast('🗑️ セーブデータを初期化しました！縄文・弥生時代からスタートします');
   }
 
@@ -2599,6 +3601,7 @@ class JapanHistoryAutomationGame {
       ...this.era234System.exportStationStates(),
     };
     const playerCarriedItems = this.player.getCarriedItemsSnapshot();
+    const missionSave = this.addiction.getMissionSaveState();
 
     this.saveSystem.save({
       currentEraIndex: this.currentEraIndex,
@@ -2614,6 +3617,11 @@ class JapanHistoryAutomationGame {
       playerMoveSpeedLevel: this.speedLevel,
       playerGatherPowerLevel: this.gatherPowerLevel,
       staffAbilityLevel: this.staffAbilityLevel,
+      microMissionIndex: missionSave.microMissionIndex,
+      microMissionStreak: missionSave.microMissionStreak,
+      selectedPolicyIds: Array.from(this.selectedPolicyIds),
+      pendingPolicyPicks: this.pendingPolicyPicks,
+      rareDefeatedCount: this.rareDefeatedCount,
       wallTriggeredInCurrentEra: this.wallTriggeredInCurrentEra,
       unlockedTriviaIds: Array.from(this.unlockedTriviaIds),
       aiAutoUpgradeEnabled: this.aiAutoEnabled,
@@ -2777,6 +3785,19 @@ class JapanHistoryAutomationGame {
           },
           offscreenIndicators: this.offscreenIndicators.getActiveSnapshot(),
           upgradeModalOpen: this.hud.isUpgradeModalOpen(),
+          dashReady: this.player.getDashHudState().ready,
+          dashCooldownSec: Number(this.player.getDashHudState().cooldownRemaining.toFixed(2)),
+          rareActive: this.rareEncounter.isActive(),
+          rareName: this.rareEncounter.getActiveInfo()?.label ?? '',
+          rareHp: this.rareEncounter.getActiveInfo()?.hp ?? 0,
+          rarePos: (() => {
+            const ri = this.rareEncounter.getActiveInfo();
+            return ri ? { x: Number(ri.x.toFixed(2)), z: Number(ri.z.toFixed(2)) } : null;
+          })(),
+          activeWeather: this.weatherSystem.getHudSnapshot().kind,
+          weatherRemainingSec: this.weatherSystem.getHudSnapshot().remainingSec,
+          selectedPolicies: Array.from(this.selectedPolicyIds),
+          pendingPolicyPicks: this.pendingPolicyPicks,
           visiblePads: this.world.pads
             .filter((p) => p.visible)
             .map((p) => ({
@@ -2810,7 +3831,32 @@ class JapanHistoryAutomationGame {
       spawnVipNow: () => {
         this.vipVisitor.spawn();
         this.juice.playVipAppear();
-        this.phase4Ui.updateLiveBanners(this.vipVisitor.isActive(), this.feverRemainingSec);
+        this.phase4Ui.updateLiveBanners(
+          this.vipVisitor.isActive(),
+          this.feverRemainingSec,
+          this.pendingPolicyPicks
+        );
+      },
+      triggerDash: () => {
+        return this.triggerPlayerDash();
+      },
+      spawnRareNow: () => {
+        this.rareEncounter.forceSpawnNear(
+          this.player.position.x,
+          this.player.position.z,
+          this.world.clampWalkablePosition,
+          this.world.upgradeTentPos
+        );
+        this.juice.playRareAppear();
+      },
+      openPolicyModalNow: () => {
+        this.openPolicyChoiceModal(true);
+      },
+      triggerWeatherNow: () => {
+        const toast = this.weatherSystem.forceTriggerNext();
+        this.juice.playWeatherShift();
+        this.hud.showTriviaToast(toast);
+        return toast;
       },
       simulateOffline: (seconds: number) => {
         this.simulateOffline(seconds);
@@ -2866,8 +3912,14 @@ class JapanHistoryAutomationGame {
       this.era234System.group,
       this.currencySystem.group,
       this.automation.group,
-      this.wallSystem.group
+      this.wallSystem.group,
+      this.treasureSystem.group,
+      this.rareEncounter.group,
+      this.weatherSystem.group
     );
+    this.weatherSystem.dispose();
+    this.rareEncounter.dispose();
+    this.treasureSystem.dispose();
     this.wallSystem.dispose();
     this.automation.dispose();
     this.era234System.dispose();
@@ -2932,6 +3984,11 @@ class JapanHistoryAutomationGame {
       this.automation.setFeverMultiplier(3.0);
     }
     this.wallSystem = new WallBottleneckSystem(era, this.palette);
+    this.treasureSystem = new GoldenTreasureSystem(era, this.palette);
+    this.rareEncounter = new RareEncounterSystem(era, this.palette);
+    this.weatherSystem = new WeatherEventSystem(era);
+    this.sunLight.color.copy(this.sunLightBaseColor);
+    this.sunLight.intensity = 1.38;
 
     this.world.restoreSavedState(
       new Set(padStates.unlockedPlotIds),
@@ -2945,7 +4002,7 @@ class JapanHistoryAutomationGame {
     if (this.wallTriggeredInCurrentEra && this.currentEraIndex < ALL_ERAS.length - 1) {
       this.wallSystem.activateWall();
     }
-    this.automation.computeBuffs();
+    this.recomputePolicyBuffs();
 
     this.scene.add(
       this.player.group,
@@ -2958,7 +4015,10 @@ class JapanHistoryAutomationGame {
       this.era234System.group,
       this.currencySystem.group,
       this.automation.group,
-      this.wallSystem.group
+      this.wallSystem.group,
+      this.treasureSystem.group,
+      this.rareEncounter.group,
+      this.weatherSystem.group
     );
 
     return this.assetManager.hasAsset(era.id, id);

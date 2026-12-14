@@ -27,14 +27,20 @@
       <!-- 時代進化の光のフラッシュ -->
       <div id="era-flash" aria-hidden="true"></div>
 
+      <!-- 歴史ラッシュ・フィーバー中の外周ゴールドグロー -->
+      <div id="rush-vignette" class="rush-vignette" aria-hidden="true"></div>
+
       <!-- セーフエリア対応 9:16 HUD オーバーレイ -->
       <div id="hud" role="region" aria-label="ゲームステータス">
-        <!-- 上部HUD -->
+        <!-- 上部HUD：飛び出しメダルアイコン＆実時間レート付きの3ピル構成 -->
         <header id="hud-top">
           <div class="hud-pill hud-currency" id="currency-pill" title="所持通貨">
-            <span class="hud-icon" id="currency-icon" aria-hidden="true">🌾</span>
+            <span class="hud-icon" id="currency-icon" aria-hidden="true"></span>
             <div class="hud-stat-group">
-              <span class="hud-label" id="currency-label">お米</span>
+              <div class="hud-label-row">
+                <span class="hud-label" id="currency-label">お米</span>
+                <span class="hud-rate" id="currency-rate" hidden>+0/s</span>
+              </div>
               <div class="hud-value-row">
                 <span class="hud-value" id="currency-value">0</span>
                 <span class="hud-unit" id="currency-unit">俵</span>
@@ -42,16 +48,19 @@
             </div>
           </div>
 
-          <div class="hud-pill hud-carry" id="carry-pill" title="運搬中の資源">
-            <span class="hud-icon" id="carry-icon" aria-hidden="true">🌿</span>
+          <button type="button" class="hud-pill hud-carry" id="carry-pill" title="タップで背中の荷物を換金整理" aria-label="運搬中の資源（タップで整理）" aria-expanded="false">
+            <span class="hud-icon" id="carry-icon" aria-hidden="true"></span>
             <div class="hud-stat-group">
               <span class="hud-label">背中</span>
               <div class="hud-value-row">
-                <span class="hud-value" id="carry-value">0/10</span>
+                <span class="hud-value" id="carry-value">0/5</span>
                 <span class="carry-max-badge" id="carry-max-badge" hidden>MAX!</span>
               </div>
+              <div class="carry-mini-track" aria-hidden="true">
+                <div class="carry-mini-fill" id="carry-mini-fill"></div>
+              </div>
             </div>
-          </div>
+          </button>
 
           <div class="hud-era-card" id="era-card">
             <div class="era-header-row">
@@ -60,6 +69,7 @@
             </div>
             <div class="era-progress-track" aria-label="時代開拓進捗">
               <div class="era-progress-fill" id="era-progress-fill"></div>
+              <span class="era-evolve-tick" aria-hidden="true"></span>
             </div>
             <div class="era-progress-meta">
               <span>開拓率</span>
@@ -68,31 +78,76 @@
           </div>
         </header>
 
-        <!-- 偉人バフ表示＆AI自動経営トグル -->
+        <!-- 背中ピルタップで開くワンタップ荷物整理（換金して空にする）バー -->
+        <div id="carry-recycle-bar" class="carry-recycle-bar" role="region" aria-label="荷物の換金整理" hidden>
+          <span id="carry-recycle-summary" class="carry-recycle-summary">🎒 荷物を整理</span>
+          <button type="button" id="carry-recycle-confirm" class="carry-recycle-confirm">♻️ 空にする</button>
+          <button type="button" id="carry-recycle-cancel" class="carry-recycle-cancel" aria-label="閉じる">×</button>
+        </div>
+
+        <!-- 偉人バフ表示＆天候＆AI自動経営トグル -->
         <div id="hud-subtop">
           <div id="buff-badges" aria-label="発動中の偉人バフ"></div>
+          <span id="weather-chip" class="weather-chip" hidden></span>
           <button type="button" id="ai-auto-btn" class="ai-auto-btn" hidden>🤖 AI自動経営: OFF</button>
+        </div>
+
+        <!-- スリム1行目標チップ（連続プチミッション進捗＋報酬バッジ付き・タップで詳細図鑑を開き×で非表示） -->
+        <div id="quest-mini-row" class="quest-mini-row">
+          <button type="button" id="quest-mini-chip" class="quest-mini-chip" aria-label="現在の目標を確認">
+            <span id="quest-mini-fill" class="quest-mini-fill" aria-hidden="true"></span>
+            <span class="quest-mini-dot" aria-hidden="true"></span>
+            <span id="quest-mini-text" class="quest-mini-text">獲物を狩って焚き火で焼こう</span>
+            <span id="quest-mini-reward" class="quest-mini-reward" hidden></span>
+          </button>
+          <button type="button" id="quest-mini-hide" class="quest-mini-hide" aria-label="目標チップを隠す">×</button>
+        </div>
+
+        <!-- 動的コンボ＆歴史ラッシュピル（待機時は自動非表示） -->
+        <div id="combo-rush-hud" class="combo-rush-hud" aria-live="polite" hidden>
+          <div class="combo-rush-top">
+            <span id="combo-count-text" class="combo-count-text">🔥 0 COMBO</span>
+            <span id="combo-tier-badge" class="combo-tier-badge">×1.0</span>
+            <span id="rush-status-text" class="rush-status-text">RUSH 0%</span>
+          </div>
+          <div class="combo-rush-track" aria-hidden="true">
+            <div id="combo-rush-fill" class="combo-rush-fill"></div>
+          </div>
         </div>
 
         <!-- 解放時豆知識トースト（排他キュー制御・同時1件・2行以内・4秒で自動消去） -->
         <div id="trivia-toast" class="trivia-toast" role="status" aria-live="polite" hidden>
           <span class="trivia-badge">歴史メモ</span>
           <span id="trivia-toast-text"></span>
+          <button type="button" id="trivia-close-btn" class="trivia-close-btn" aria-label="メモを閉じる">×</button>
         </div>
 
         <div id="offscreen-indicators" class="offscreen-indicators" aria-hidden="true"></div>
 
-        <div id="zoom-controls" class="zoom-controls" role="group" aria-label="カメラズーム">
-          <button type="button" id="zoom-in-btn" class="zoom-btn" aria-label="ズームイン">＋</button>
-          <button type="button" id="zoom-out-btn" class="zoom-btn" aria-label="ズームアウト">－</button>
+        <!-- 右側：統合ガラスカメラドック（全景切替＋3D視点回転＋ズームイン/アウト） -->
+        <div id="zoom-controls" class="zoom-controls" role="group" aria-label="カメラ操作">
+          <button type="button" id="overview-btn" class="zoom-btn overview-btn" aria-label="島全体を見渡す" aria-pressed="false" title="全景"></button>
+          <button type="button" id="rotate-cam-btn" class="zoom-btn" aria-label="3D視点を90度回転" title="3D視点回転"></button>
+          <button type="button" id="zoom-in-btn" class="zoom-btn" aria-label="ズームイン"></button>
+          <button type="button" id="zoom-out-btn" class="zoom-btn" aria-label="ズームアウト"></button>
         </div>
 
-        <!-- 下部HUD（左下：強化／中央：仮想ジョイスティック／右下：Questボタン） -->
+        <!-- 右下：疾風ダッシュアクションボタン（タップまたはSpaceキーで発動） -->
+        <button type="button" id="dash-button" class="fab-btn dash-fab is-ready" aria-label="疾風ダッシュ（Spaceキー）" title="疾風ダッシュ (Space)">
+          <span class="fab-orb" aria-hidden="true">
+            <span id="dash-fab-icon" class="dash-fab-icon"></span>
+            <span id="dash-cd-overlay" class="dash-cd-overlay"></span>
+            <span id="dash-cd-text" class="dash-cd-text" hidden></span>
+          </span>
+          <span class="fab-ribbon" id="dash-label">疾風</span>
+        </button>
+
+        <!-- 下部HUD（左下：円形オーブ強化ボタン／中央：仮想ジョイスティック／右下：円形オーブQuestボタン） -->
         <footer id="hud-bottom">
           <!-- 左下：アップグレード -->
-          <button type="button" id="upgrade-button" class="side-card upgrade-card" aria-label="アップグレード">
-            <span class="side-badge">⬆️ 強化</span>
-            <span class="side-text" id="upgrade-hint">LvUP</span>
+          <button type="button" id="upgrade-button" class="fab-btn upgrade-fab" aria-label="アップグレード">
+            <span class="fab-orb" id="upgrade-fab-icon" aria-hidden="true"></span>
+            <span class="fab-ribbon" id="upgrade-hint">強化</span>
             <span class="upgrade-dot" id="upgrade-dot" hidden>0</span>
           </button>
 
@@ -109,8 +164,9 @@
           </div>
 
           <!-- 右下：Quest（目標・図鑑）ボタン -->
-          <button type="button" id="quest-button" class="side-card quest-fab" aria-label="目標・図鑑">
-            <span class="side-badge">📜 Quest</span>
+          <button type="button" id="quest-button" class="fab-btn quest-fab" aria-label="目標・図鑑">
+            <span class="fab-orb" id="quest-fab-icon" aria-hidden="true"></span>
+            <span class="fab-ribbon">目標</span>
             <span class="side-text" id="quest-text" hidden>水田の稲を刈って倉庫へ運ぼう</span>
           </button>
         </footer>
@@ -119,14 +175,22 @@
         <button type="button" id="evolve-era-btn" class="evolve-btn" hidden>⚡ 次の時代へ進む！</button>
       </div>
 
-      <!-- アップグレード・自動化強化モーダル（ネイティブ dialog：開いている間は背面の操作が無効化される） -->
-      <dialog id="upgrade-modal" class="upgrade-modal" aria-labelledby="upgrade-title">
+      <!-- アップグレード・自動化強化モーダル（ネイティブ dialog：@starting-style アニメーション＆ライトディスミス対応） -->
+      <dialog id="upgrade-modal" class="upgrade-modal" closedby="any" aria-labelledby="upgrade-title">
         <div class="upgrade-sheet">
+          <div class="sheet-drag-handle" aria-hidden="true"></div>
           <div class="upgrade-header">
-            <h2 id="upgrade-title">⚡ アップグレード・自動化強化</h2>
+            <h1 id="upgrade-title">⚡ アップグレード・自動化強化</h1>
             <button type="button" id="upgrade-close" class="upgrade-close" aria-label="閉じる">✕</button>
           </div>
-          <div class="upgrade-currency" id="upgrade-currency">所持：0</div>
+          <div class="upgrade-toolbar">
+            <div class="upgrade-currency" id="upgrade-currency">所持：0</div>
+            <div class="upgrade-filter-tabs" role="tablist" aria-label="強化カテゴリ">
+              <button type="button" class="upgrade-tab-btn is-active" data-filter="all" role="tab" aria-selected="true">すべて</button>
+              <button type="button" class="upgrade-tab-btn" data-filter="player" role="tab" aria-selected="false">キャラ</button>
+              <button type="button" class="upgrade-tab-btn" data-filter="facility" role="tab" aria-selected="false">施設</button>
+            </div>
+          </div>
           <div class="upgrade-list" id="upgrade-list"></div>
         </div>
       </dialog>

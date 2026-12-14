@@ -1,5 +1,7 @@
 import '../phase4.css';
+import type { PolicyCardDef } from '../data/policies';
 import type { EraConfig, EraId, PlotConfig, PlotFacilityType, QuizItem } from '../types/game';
+import { ICON_SETTINGS_SVG } from './GameIcons';
 
 /** 時代転換の因果タイムライン1件分の定義 */
 export interface CausalTimelineEntry {
@@ -15,6 +17,7 @@ export interface CausalTimelineEntry {
 export interface Phase4UiCallbacks {
   onOpenEncyclopediaRequest: () => void;
   onOpenQuizRequest: () => void;
+  onOpenPolicyChoiceRequest: () => void;
   onOpenSettingsRequest: () => void;
   onToggleSound: () => void;
   onToggleHaptics: () => void;
@@ -22,6 +25,11 @@ export interface Phase4UiCallbacks {
   onDebugTriggerWall: () => void;
   onDebugSpawnVip: () => void;
   onDebugStartFever: () => void;
+  onDebugTriggerRush: () => void;
+  onDebugSpawnTreasure: () => void;
+  onDebugSpawnRare: () => void;
+  onDebugOpenPolicy: () => void;
+  onDebugTriggerWeather: () => void;
   onDebugTestOffline: () => void;
   onDebugSwitchEra: (eraIndex: number) => void;
   onDebugResetSave: () => void;
@@ -62,6 +70,7 @@ export class Phase4UiController {
   private readonly settingsBtn: HTMLButtonElement;
   private readonly statusBar: HTMLDivElement;
   private readonly feverBanner: HTMLDivElement;
+  private readonly policyAlertBtn: HTMLButtonElement;
   private readonly vipAlertBtn: HTMLButtonElement;
 
   // 1. 歴史の"なぜ？"図鑑モーダル
@@ -76,6 +85,8 @@ export class Phase4UiController {
   // 2. VIP歴史2択クイズモーダル
   private readonly quizModal: HTMLDivElement;
   private readonly quizEraChip: HTMLDivElement;
+  private readonly quizVipPortrait: HTMLImageElement;
+  private readonly quizVipStage: HTMLDivElement;
   private readonly quizQuestionEl: HTMLParagraphElement;
   private readonly quizChoice0Btn: HTMLButtonElement;
   private readonly quizChoice1Btn: HTMLButtonElement;
@@ -92,6 +103,11 @@ export class Phase4UiController {
   private readonly offlineNoteEl: HTMLParagraphElement;
   private readonly offlineClaimBtn: HTMLButtonElement;
 
+  // 5. 歴史のひらめき（ローグライト3択カードモーダル）
+  private readonly policyModal: HTMLDivElement;
+  private readonly policyCloseBtn: HTMLButtonElement;
+  private readonly policyCardList: HTMLDivElement;
+
   // 4. 設定＆デバッグメニューモーダル
   private readonly settingsModal: HTMLDivElement;
   private readonly settingsCloseBtn: HTMLButtonElement;
@@ -101,6 +117,11 @@ export class Phase4UiController {
   private readonly debugWallBtn: HTMLButtonElement;
   private readonly debugVipBtn: HTMLButtonElement;
   private readonly debugFeverBtn: HTMLButtonElement;
+  private readonly debugRushBtn: HTMLButtonElement;
+  private readonly debugTreasureBtn: HTMLButtonElement;
+  private readonly debugRareBtn: HTMLButtonElement;
+  private readonly debugPolicyBtn: HTMLButtonElement;
+  private readonly debugWeatherBtn: HTMLButtonElement;
   private readonly debugOfflineBtn: HTMLButtonElement;
   private readonly debugEraBtns: HTMLButtonElement[] = [];
   private readonly debugResetBtn: HTMLButtonElement;
@@ -108,8 +129,9 @@ export class Phase4UiController {
   // ライブバナー更新の差分キャッシュ（60fps時の無駄なDOM再描画防止）
   private lastVipActive: boolean | null = null;
   private lastFeverDisplaySec = -1;
+  private lastPendingPolicies = -1;
 
-  // クイズ・オフラインモーダルの進行状態
+  // クイズ・オフライン・ひらめきモーダルの進行状態
   private activeQuiz: QuizItem | null = null;
   private activeQuizEra: EraConfig | null = null;
   private activeTipAmount = 0;
@@ -118,6 +140,7 @@ export class Phase4UiController {
 
   private activeOfflineOnClaim: (() => void) | null = null;
   private offlineClaimed = false;
+  private activeOnPolicyPick: ((card: PolicyCardDef) => void) | null = null;
 
   constructor(callbacks: Phase4UiCallbacks) {
     this.callbacks = callbacks;
@@ -128,7 +151,7 @@ export class Phase4UiController {
     this.settingsBtn.id = 'settings-btn';
     this.settingsBtn.className = 'phase4-settings-btn';
     this.settingsBtn.setAttribute('aria-label', '設定・デバッグメニューを開く');
-    this.settingsBtn.textContent = '⚙️';
+    this.settingsBtn.innerHTML = ICON_SETTINGS_SVG;
     this.settingsBtn.addEventListener('click', () => {
       this.callbacks.onOpenSettingsRequest();
     });
@@ -151,6 +174,16 @@ export class Phase4UiController {
     this.feverBanner.textContent = '🔥 収益3倍フィーバー！残り 30秒';
     this.feverBanner.hidden = true;
 
+    this.policyAlertBtn = document.createElement('button');
+    this.policyAlertBtn.type = 'button';
+    this.policyAlertBtn.id = 'policy-alert-btn';
+    this.policyAlertBtn.className = 'phase4-policy-btn';
+    this.policyAlertBtn.textContent = '💡 ひらめきを選ぶ！';
+    this.policyAlertBtn.hidden = true;
+    this.policyAlertBtn.addEventListener('click', () => {
+      this.callbacks.onOpenPolicyChoiceRequest();
+    });
+
     this.vipAlertBtn = document.createElement('button');
     this.vipAlertBtn.type = 'button';
     this.vipAlertBtn.id = 'vip-alert-btn';
@@ -161,7 +194,7 @@ export class Phase4UiController {
       this.callbacks.onOpenQuizRequest();
     });
 
-    this.statusBar.append(this.feverBanner, this.vipAlertBtn);
+    this.statusBar.append(this.feverBanner, this.policyAlertBtn, this.vipAlertBtn);
 
     const hudSubtop = document.getElementById('hud-subtop');
     const hudEl = document.getElementById('hud');
@@ -244,6 +277,19 @@ export class Phase4UiController {
     );
     this.quizModal = quizRefs.backdrop;
 
+    this.quizVipStage = document.createElement('div');
+    this.quizVipStage.className = 'quiz-vip-stage';
+    this.quizVipPortrait = document.createElement('img');
+    this.quizVipPortrait.className = 'quiz-vip-portrait';
+    this.quizVipPortrait.alt = 'VIPキャラクター';
+    this.quizVipPortrait.addEventListener('error', () => {
+      this.quizVipStage.hidden = true;
+    });
+    const vipSpeech = document.createElement('div');
+    vipSpeech.className = 'quiz-vip-speech';
+    vipSpeech.textContent = '歴史クイズに正解で30秒間 収益3倍！';
+    this.quizVipStage.append(this.quizVipPortrait, vipSpeech);
+
     this.quizEraChip = document.createElement('div');
     this.quizEraChip.className = 'quiz-era-chip';
 
@@ -291,6 +337,7 @@ export class Phase4UiController {
 
     quizRefs.body.append(
       this.quizEraChip,
+      this.quizVipStage,
       this.quizQuestionEl,
       quizChoicesEl,
       this.quizResultBox,
@@ -391,10 +438,15 @@ export class Phase4UiController {
     this.debugWallBtn = this.createDebugBtn('debug-wall-btn', '🚧 歴史の壁 即時発生');
     this.debugVipBtn = this.createDebugBtn('debug-vip-btn', '👑 VIP 即時出現');
     this.debugFeverBtn = this.createDebugBtn('debug-fever-btn', '🔥 3倍フィーバー');
+    this.debugRushBtn = this.createDebugBtn('debug-rush-btn', '⚡ ラッシュ＆コンボ発動');
+    this.debugTreasureBtn = this.createDebugBtn('debug-treasure-btn', '🎁 黄金のお宝出現');
+    this.debugRareBtn = this.createDebugBtn('debug-rare-btn', '🐗 レア珍獣出現');
+    this.debugPolicyBtn = this.createDebugBtn('debug-policy-btn', '💡 ひらめき3択');
+    this.debugWeatherBtn = this.createDebugBtn('debug-weather-btn', '🌦️ 天候イベント');
     this.debugOfflineBtn = this.createDebugBtn(
       'debug-offline-btn',
       '💤 放置収益テスト（1時間）',
-      'debug-btn debug-btn--wide'
+      'debug-btn'
     );
 
     debugGrid.append(
@@ -402,6 +454,11 @@ export class Phase4UiController {
       this.debugWallBtn,
       this.debugVipBtn,
       this.debugFeverBtn,
+      this.debugRushBtn,
+      this.debugTreasureBtn,
+      this.debugRareBtn,
+      this.debugPolicyBtn,
+      this.debugWeatherBtn,
       this.debugOfflineBtn
     );
 
@@ -411,13 +468,34 @@ export class Phase4UiController {
 
     const eraGrid = document.createElement('div');
     eraGrid.className = 'debug-era-grid';
-    const eraLabels = ['1. 縄文', '2. 江戸', '3. 明治', '4. 令和'];
-    eraLabels.forEach((label, idx) => {
+    const baseUrl = import.meta.env.BASE_URL.endsWith('/')
+      ? import.meta.env.BASE_URL
+      : `${import.meta.env.BASE_URL}/`;
+    const eraMeta: { id: EraId; label: string }[] = [
+      { id: 'jomon', label: '1. 縄文・弥生' },
+      { id: 'edo', label: '2. 戦国・江戸' },
+      { id: 'meiji', label: '3. 明治・大正' },
+      { id: 'reiwa', label: '4. 令和・未来' },
+    ];
+    eraMeta.forEach((info, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.id = `debug-era-${idx}`;
       btn.className = 'debug-era-btn';
-      btn.textContent = label;
+
+      const avatar = document.createElement('img');
+      avatar.className = 'era-jump-avatar';
+      avatar.src = `${baseUrl}assets/${info.id}/player.png`;
+      avatar.alt = '';
+      avatar.addEventListener('error', () => {
+        avatar.hidden = true;
+      });
+
+      const lbl = document.createElement('span');
+      lbl.className = 'era-jump-label';
+      lbl.textContent = info.label;
+
+      btn.append(avatar, lbl);
       btn.addEventListener('click', () => {
         this.callbacks.onDebugSwitchEra(idx);
       });
@@ -440,6 +518,11 @@ export class Phase4UiController {
     this.debugWallBtn.addEventListener('click', () => this.callbacks.onDebugTriggerWall());
     this.debugVipBtn.addEventListener('click', () => this.callbacks.onDebugSpawnVip());
     this.debugFeverBtn.addEventListener('click', () => this.callbacks.onDebugStartFever());
+    this.debugRushBtn.addEventListener('click', () => this.callbacks.onDebugTriggerRush());
+    this.debugTreasureBtn.addEventListener('click', () => this.callbacks.onDebugSpawnTreasure());
+    this.debugRareBtn.addEventListener('click', () => this.callbacks.onDebugSpawnRare());
+    this.debugPolicyBtn.addEventListener('click', () => this.callbacks.onDebugOpenPolicy());
+    this.debugWeatherBtn.addEventListener('click', () => this.callbacks.onDebugTriggerWeather());
     this.debugOfflineBtn.addEventListener('click', () => this.callbacks.onDebugTestOffline());
     this.debugResetBtn.addEventListener('click', () => this.callbacks.onDebugResetSave());
     this.settingsCloseBtn.addEventListener('click', () => this.closeByUser());
@@ -449,9 +532,40 @@ export class Phase4UiController {
       }
     });
 
+    // --- Modal E: #policy-choice-modal ---
+    const policyRefs = this.createModalShell(
+      'policy-choice-modal',
+      '💡 歴史のひらめき！',
+      'policy-close-btn',
+      true
+    );
+    this.policyModal = policyRefs.backdrop;
+    this.policyCloseBtn = policyRefs.closeBtn;
+
+    const policyIntro = document.createElement('p');
+    policyIntro.className = 'policy-intro';
+    policyIntro.textContent = '時代の知恵を1つ選んで永続パワーアップ！';
+
+    this.policyCardList = document.createElement('div');
+    this.policyCardList.className = 'policy-card-list';
+
+    policyRefs.body.append(policyIntro, this.policyCardList);
+    this.policyCloseBtn.addEventListener('click', () => this.closeByUser());
+    this.policyModal.addEventListener('click', (ev) => {
+      if (ev.target === this.policyModal) {
+        this.closeByUser();
+      }
+    });
+
     this.syncSettingsToggles(true, true);
 
-    gameRoot.append(this.encyclopediaModal, this.quizModal, this.offlineModal, this.settingsModal);
+    gameRoot.append(
+      this.encyclopediaModal,
+      this.quizModal,
+      this.offlineModal,
+      this.settingsModal,
+      this.policyModal
+    );
   }
 
   /** いずれかの Phase 4 モーダルが開いているか */
@@ -460,7 +574,8 @@ export class Phase4UiController {
       !this.encyclopediaModal.hidden ||
       !this.quizModal.hidden ||
       !this.offlineModal.hidden ||
-      !this.settingsModal.hidden
+      !this.settingsModal.hidden ||
+      !this.policyModal.hidden
     );
   }
 
@@ -470,16 +585,76 @@ export class Phase4UiController {
     timelines: CausalTimelineEntry[],
     highestEraIndex: number,
     unlockedTriviaIds: ReadonlySet<string>,
-    currentQuestText: string
+    currentQuestText: string,
+    selectedPolicyCards: PolicyCardDef[] = []
   ): void {
     this.hideAllModalElements();
 
     this.encQuestBanner.textContent = `🎯 現在の目標：${currentQuestText}`;
     this.renderTimelineTab(timelines, highestEraIndex);
-    this.renderCardsTab(eras, unlockedTriviaIds);
+    this.renderCardsTab(eras, unlockedTriviaIds, selectedPolicyCards);
     this.switchEncyclopediaTab('timeline');
 
     this.encyclopediaModal.hidden = false;
+  }
+
+  /** 💡 歴史のひらめき（ローグライト3択）モーダルを開く */
+  public openPolicyModal(
+    cards: PolicyCardDef[],
+    _era: EraConfig,
+    onPick: (card: PolicyCardDef) => void
+  ): void {
+    this.hideAllModalElements();
+    this.activeOnPolicyPick = onPick;
+    this.policyCardList.replaceChildren();
+
+    const rarityLabels: Record<PolicyCardDef['rarity'], string> = {
+      rare: 'RARE',
+      epic: 'EPIC',
+      legendary: 'LEGEND',
+    };
+
+    cards.forEach((card, index) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = `policy-card-${index}`;
+      btn.className = `policy-card rarity-${card.rarity}`;
+
+      const head = document.createElement('div');
+      head.className = 'policy-card-head';
+
+      const titleWrap = document.createElement('span');
+      titleWrap.className = 'policy-card-title';
+      titleWrap.textContent = `${card.icon} ${card.title}`;
+
+      const rarityTag = document.createElement('span');
+      rarityTag.className = `policy-rarity-tag rarity-${card.rarity}`;
+      rarityTag.textContent = rarityLabels[card.rarity];
+
+      head.append(titleWrap, rarityTag);
+
+      const effectPill = document.createElement('div');
+      effectPill.className = 'policy-effect-pill';
+      effectPill.textContent = `✨ ${card.effectSummary}`;
+
+      const note = document.createElement('p');
+      note.className = 'policy-note';
+      note.textContent = card.historyNote;
+
+      btn.append(head, effectPill, note);
+      btn.addEventListener('click', () => {
+        const pickCb = this.activeOnPolicyPick;
+        this.closeAllModals();
+        if (pickCb) {
+          pickCb(card);
+        }
+        this.callbacks.onModalClosed();
+      });
+
+      this.policyCardList.appendChild(btn);
+    });
+
+    this.policyModal.hidden = false;
   }
 
   /** 👑 VIP歴史2択クイズモーダルを開く */
@@ -498,6 +673,11 @@ export class Phase4UiController {
     this.quizAnswered = false;
 
     this.quizEraChip.textContent = `${era.currencyIcon} ${era.shortName}のVIPクイズ`;
+    const baseUrl = import.meta.env.BASE_URL.endsWith('/')
+      ? import.meta.env.BASE_URL
+      : `${import.meta.env.BASE_URL}/`;
+    this.quizVipPortrait.src = `${baseUrl}assets/${era.id}/vip.png`;
+    this.quizVipStage.hidden = false;
     this.quizQuestionEl.textContent = quiz.question;
 
     this.quizChoice0Btn.disabled = false;
@@ -535,10 +715,20 @@ export class Phase4UiController {
   }
 
   /** ⚙️ 設定＆デバッグメニューモーダルを開く */
-  public openSettingsModal(soundOn: boolean, hapticsOn: boolean): void {
+  public openSettingsModal(soundOn: boolean, hapticsOn: boolean, currentEraIndex?: number): void {
     this.hideAllModalElements();
     this.syncSettingsToggles(soundOn, hapticsOn);
+    if (currentEraIndex !== undefined) {
+      this.syncCurrentEra(currentEraIndex);
+    }
     this.settingsModal.hidden = false;
+  }
+
+  /** 設定メニュー内の現在時代ハイライトを更新 */
+  public syncCurrentEra(eraIndex: number): void {
+    this.debugEraBtns.forEach((btn, idx) => {
+      btn.classList.toggle('is-current', idx === eraIndex);
+    });
   }
 
   /** 効果音・ハプティクスボタン表示を同期 */
@@ -552,13 +742,30 @@ export class Phase4UiController {
     this.toggleHapticsBtn.setAttribute('aria-pressed', String(hapticsOn));
   }
 
-  /** フィーバー残り時間とVIP到来ボタンの表示を毎フレーム安全に同期 */
-  public updateLiveBanners(vipActive: boolean, feverRemainingSec: number): void {
+  /** フィーバー残り時間・ひらめき通知・VIP到来ボタンの表示を毎フレーム安全に同期 */
+  public updateLiveBanners(
+    vipActive: boolean,
+    feverRemainingSec: number,
+    pendingPolicyPicks = 0
+  ): void {
     const displaySec = feverRemainingSec > 0 ? Math.max(1, Math.ceil(feverRemainingSec)) : 0;
 
     if (vipActive !== this.lastVipActive) {
       this.lastVipActive = vipActive;
       this.vipAlertBtn.hidden = !vipActive;
+    }
+
+    if (pendingPolicyPicks !== this.lastPendingPolicies) {
+      this.lastPendingPolicies = pendingPolicyPicks;
+      if (pendingPolicyPicks > 0) {
+        this.policyAlertBtn.textContent =
+          pendingPolicyPicks > 1
+            ? `💡 ひらめきを選ぶ！ (${pendingPolicyPicks})`
+            : '💡 ひらめきを選ぶ！';
+        this.policyAlertBtn.hidden = false;
+      } else {
+        this.policyAlertBtn.hidden = true;
+      }
     }
 
     if (displaySec !== this.lastFeverDisplaySec) {
@@ -571,7 +778,7 @@ export class Phase4UiController {
       }
     }
 
-    const shouldShowBar = vipActive || displaySec > 0;
+    const shouldShowBar = vipActive || displaySec > 0 || pendingPolicyPicks > 0;
     if (this.statusBar.hidden === shouldShowBar) {
       this.statusBar.hidden = !shouldShowBar;
     }
@@ -584,6 +791,7 @@ export class Phase4UiController {
     this.activeQuizEra = null;
     this.activeOnAnswer = null;
     this.activeOfflineOnClaim = null;
+    this.activeOnPolicyPick = null;
   }
 
   private closeByUser(): void {
@@ -597,6 +805,7 @@ export class Phase4UiController {
     this.quizModal.hidden = true;
     this.offlineModal.hidden = true;
     this.settingsModal.hidden = true;
+    this.policyModal.hidden = true;
   }
 
   private switchEncyclopediaTab(tab: 'timeline' | 'cards'): void {
@@ -677,8 +886,38 @@ export class Phase4UiController {
     return arrow;
   }
 
-  private renderCardsTab(eras: EraConfig[], unlockedTriviaIds: ReadonlySet<string>): void {
+  private renderCardsTab(
+    eras: EraConfig[],
+    unlockedTriviaIds: ReadonlySet<string>,
+    selectedPolicyCards: PolicyCardDef[] = []
+  ): void {
     this.encCardsPanel.replaceChildren();
+
+    if (selectedPolicyCards.length > 0) {
+      const pSec = document.createElement('section');
+      pSec.className = 'enc-policy-section';
+
+      const pHead = document.createElement('div');
+      pHead.className = 'cards-era-header';
+      const pTitle = document.createElement('span');
+      pTitle.textContent = '💡 習得した歴史のひらめき';
+      const pCount = document.createElement('span');
+      pCount.className = 'cards-era-count';
+      pCount.textContent = `${selectedPolicyCards.length} / 16 習得`;
+      pHead.append(pTitle, pCount);
+      pSec.appendChild(pHead);
+
+      const grid = document.createElement('div');
+      grid.className = 'enc-policy-grid';
+      for (const card of selectedPolicyCards) {
+        const chip = document.createElement('div');
+        chip.className = 'enc-policy-chip';
+        chip.textContent = `${card.icon} ${card.title}（${card.effectSummary}）`;
+        grid.appendChild(chip);
+      }
+      pSec.appendChild(grid);
+      this.encCardsPanel.appendChild(pSec);
+    }
 
     for (const era of eras) {
       const group = document.createElement('section');

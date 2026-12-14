@@ -45,8 +45,32 @@ export class PlayerController {
   private readonly maxVisualStack = 72;
 
   private maxCapacity = 5;
+  private currentCarryLevel = 1;
+  private extraCarryBonus = 0;
   private moveSpeed = 5.2;
   private currentSpeedLevel = 1;
+  private baseGatherPowerLevel = 1;
+  private externalSpeedMult = 1.0;
+  private externalSwingMult = 1.0;
+  private auraIntensity = 0;
+  private rushActive = false;
+  private readonly auraRingMesh: THREE.Mesh;
+  private readonly auraRingMat: THREE.MeshBasicMaterial;
+  private readonly dashRingMesh: THREE.Mesh;
+  private readonly dashRingMat: THREE.MeshBasicMaterial;
+  private dashActiveTimer = 0;
+  private dashCooldownTimer = 0;
+  private dashCooldownTotal = 4.5;
+  private dashDirX = 0;
+  private dashDirZ = 1;
+  private dashRingAge = -1;
+  private dashRingMaxScale = 4.6;
+  private readonly dashHudScratch = {
+    ready: true,
+    active: false,
+    cooldownRemaining: 0,
+    cooldownTotal: 4.5,
+  };
   private readonly carriedItems: CarriedCargoEntry[] = [];
 
   private static readonly DUST_POOL_SIZE = 36;
@@ -125,6 +149,46 @@ export class PlayerController {
 
     this.slashEffect = createSlashEffectRig();
     this.group.add(this.slashEffect.root);
+
+    // コンボ＆ラッシュ時の足元オーラリング（ゼロGC・軽量加算ブレンディング）
+    const auraGeo = this.geo(new THREE.RingGeometry(0.46, 0.7, 28));
+    auraGeo.rotateX(-Math.PI / 2);
+    this.auraRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38e8ff,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.auraRingMesh = new THREE.Mesh(auraGeo, this.auraRingMat);
+    this.auraRingMesh.position.y = 0.05;
+    this.auraRingMesh.visible = false;
+    this.group.add(this.auraRingMesh);
+
+    // 疾風ダッシュ発動地点から拡がる衝撃波リング（ワールド座標配置・ゼロGC）
+    const dashRingGeo = this.geo(new THREE.RingGeometry(0.55, 0.92, 32));
+    dashRingGeo.rotateX(-Math.PI / 2);
+    const dashRingColor =
+      era.id === 'jomon'
+        ? 0xffcf56
+        : era.id === 'edo'
+          ? 0xff87b8
+          : era.id === 'meiji'
+            ? 0xfff0b0
+            : 0x42f5ff;
+    this.dashRingMat = new THREE.MeshBasicMaterial({
+      color: dashRingColor,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.dashRingMesh = new THREE.Mesh(dashRingGeo, this.dashRingMat);
+    this.dashRingMesh.position.y = 0.08;
+    this.dashRingMesh.visible = false;
+    this.dustGroup.add(this.dashRingMesh);
 
     this.cargoPool = new MultiItemInstancedPool(palette, this.maxVisualStack, era.cargoColor, true);
     this.cargoGroup = this.cargoPool.group;
@@ -252,10 +316,102 @@ export class PlayerController {
 
   /** 強化レベルを反映（背中容量・移動速度・採取スイング速度） */
   public setUpgradeLevels(carryLevel: number, speedLevel: number, gatherPowerLevel = 1): void {
-    this.maxCapacity = Math.min(this.maxVisualStack, getPlayerCarryCapacity(carryLevel));
+    this.currentCarryLevel = Math.max(1, Math.floor(carryLevel));
+    this.maxCapacity = Math.min(
+      this.maxVisualStack,
+      getPlayerCarryCapacity(this.currentCarryLevel) + this.extraCarryBonus
+    );
     this.moveSpeed = getPlayerMoveSpeed(speedLevel);
     this.currentSpeedLevel = Math.max(1, Math.floor(speedLevel));
-    this.toolAction.setSpeedMultiplier(getGatherSwingSpeedMult(gatherPowerLevel));
+    this.baseGatherPowerLevel = Math.max(1, Math.floor(gatherPowerLevel));
+    this.toolAction.setSpeedMultiplier(getGatherSwingSpeedMult(this.baseGatherPowerLevel) * this.externalSwingMult);
+  }
+
+  /** 歴史のひらめきカード等による背中運搬容量ボーナスを反映 */
+  public setPolicyCarryBonus(bonus: number): void {
+    this.extraCarryBonus = Math.max(0, Math.floor(bonus));
+    this.maxCapacity = Math.min(
+      this.maxVisualStack,
+      getPlayerCarryCapacity(this.currentCarryLevel) + this.extraCarryBonus
+    );
+  }
+
+  /** 疾風ダッシュ＆一括収集衝撃波を起動 */
+  public triggerDash(
+    inputWorldX: number,
+    inputWorldZ: number,
+    cooldownSec: number,
+    radiusMult = 1
+  ): boolean {
+    if (this.dashCooldownTimer > 0) return false;
+    this.dashActiveTimer = 0.36;
+    this.dashCooldownTotal = Math.max(1.2, cooldownSec);
+    this.dashCooldownTimer = this.dashCooldownTotal;
+
+    const inLen = Math.hypot(inputWorldX, inputWorldZ);
+    if (inLen > 0.12) {
+      this.dashDirX = inputWorldX / inLen;
+      this.dashDirZ = inputWorldZ / inLen;
+    } else {
+      this.dashDirX = Math.sin(this.facingAngle);
+      this.dashDirZ = Math.cos(this.facingAngle);
+    }
+
+    this.dashRingAge = 0;
+    this.dashRingMaxScale = 4.4 * Math.max(0.8, radiusMult);
+    this.dashRingMesh.position.set(this.position.x, 0.08, this.position.z);
+    this.dashRingMesh.scale.setScalar(0.65);
+    this.dashRingMat.opacity = 0.85;
+    this.dashRingMesh.visible = true;
+
+    const lvl = Math.max(2, this.currentSpeedLevel);
+    for (let i = 0; i < 8; i++) {
+      this.spawnDustPuff(lvl);
+      this.spawnSpeedSparkle(lvl + 2);
+    }
+    return true;
+  }
+
+  public resetDash(): void {
+    this.dashActiveTimer = 0;
+    this.dashCooldownTimer = 0;
+    this.dashRingAge = -1;
+    this.dashRingMesh.visible = false;
+  }
+
+  public isDashing(): boolean {
+    return this.dashActiveTimer > 0;
+  }
+
+  public getDashHudState(): {
+    ready: boolean;
+    active: boolean;
+    cooldownRemaining: number;
+    cooldownTotal: number;
+  } {
+    const out = this.dashHudScratch;
+    out.ready = this.dashCooldownTimer <= 0;
+    out.active = this.dashActiveTimer > 0;
+    out.cooldownRemaining = Math.max(0, this.dashCooldownTimer);
+    out.cooldownTotal = this.dashCooldownTotal;
+    return out;
+  }
+
+  /** コンボ＆ラッシュ・ラッキーブーストによる一時倍率と足元オーラを反映 */
+  public setExternalBoosts(
+    speedMult: number,
+    swingMult: number,
+    auraIntensity: number,
+    rushActive: boolean
+  ): void {
+    const safeSwing = Math.max(1.0, swingMult);
+    if (Math.abs(safeSwing - this.externalSwingMult) > 0.01) {
+      this.externalSwingMult = safeSwing;
+      this.toolAction.setSpeedMultiplier(getGatherSwingSpeedMult(this.baseGatherPowerLevel) * this.externalSwingMult);
+    }
+    this.externalSpeedMult = Math.max(1.0, speedMult);
+    this.auraIntensity = THREE.MathUtils.clamp(auraIntensity, 0, 1);
+    this.rushActive = rushActive;
   }
 
   public getMoveSpeed(): number {
@@ -331,6 +487,16 @@ export class PlayerController {
     return count;
   }
 
+  /** 背中の荷物をゼロアロケーションで合計評価（換金見積り用） */
+  public sumCarriedValues(getUnitVal: (id: ItemId) => number): number {
+    let sum = 0;
+    for (let i = 0; i < this.carriedItems.length; i++) {
+      const entry = this.carriedItems[i];
+      if (entry) sum += getUnitVal(entry.itemId);
+    }
+    return sum;
+  }
+
   public hasCargoItem(itemId: ItemId): boolean {
     for (let i = 0; i < this.carriedItems.length; i++) {
       if (this.carriedItems[i]?.itemId === itemId) {
@@ -377,6 +543,9 @@ export class PlayerController {
     this.group.position.copy(this.position);
     this.velX = 0;
     this.velZ = 0;
+    this.dashActiveTimer = 0;
+    this.dashRingAge = -1;
+    this.dashRingMesh.visible = false;
     this.swayX = 0;
     this.swayZ = 0;
     this.swayVelX = 0;
@@ -417,12 +586,57 @@ export class PlayerController {
     moveWorldX: number,
     moveWorldZ: number,
     moveMagnitude: number,
-    clampPosition: (prevX: number, prevZ: number, nextX: number, nextZ: number, out: THREE.Vector3) => void
+    clampPosition: (prevX: number, prevZ: number, nextX: number, nextZ: number, out: THREE.Vector3) => void,
+    cameraAzimuthRad = Math.PI * 0.25
   ): void {
     this.animElapsed += dt;
+    this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
+    this.dashActiveTimer = Math.max(0, this.dashActiveTimer - dt);
 
-    const targetVx = moveWorldX * this.moveSpeed;
-    const targetVz = moveWorldZ * this.moveSpeed;
+    // 疾風ダッシュ衝撃波リングの拡大フェード更新
+    if (this.dashRingAge >= 0) {
+      this.dashRingAge += dt;
+      const ringDur = 0.42;
+      if (this.dashRingAge >= ringDur) {
+        this.dashRingAge = -1;
+        this.dashRingMesh.visible = false;
+      } else {
+        const t = this.dashRingAge / ringDur;
+        const easeOut = 1 - Math.pow(1 - t, 2.2);
+        this.dashRingMesh.scale.setScalar(0.65 + easeOut * this.dashRingMaxScale);
+        this.dashRingMat.opacity = 0.85 * (1 - t);
+      }
+    }
+
+    const dashingNow = this.dashActiveTimer > 0;
+    let steerX = moveWorldX;
+    let steerZ = moveWorldZ;
+    let effectiveMag = moveMagnitude;
+    if (dashingNow) {
+      const bx = this.dashDirX * 0.78 + moveWorldX * 0.22;
+      const bz = this.dashDirZ * 0.78 + moveWorldZ * 0.22;
+      const bLen = Math.hypot(bx, bz) || 1;
+      steerX = bx / bLen;
+      steerZ = bz / bLen;
+      effectiveMag = Math.max(moveMagnitude, 1.0);
+    }
+
+    const effectiveMoveSpeed = this.moveSpeed * this.externalSpeedMult * (dashingNow ? 2.35 : 1.0);
+    const targetVx = steerX * effectiveMoveSpeed;
+    const targetVz = steerZ * effectiveMoveSpeed;
+
+    // コンボ／ラッシュ足元オーラリングの軽量更新
+    if (this.auraIntensity > 0.02 || this.rushActive) {
+      this.auraRingMesh.visible = true;
+      this.auraRingMat.color.setHex(this.rushActive ? 0xffd84d : 0x38e8ff);
+      const pulse = 1 + Math.sin(this.animElapsed * (this.rushActive ? 8.5 : 5.0)) * (this.rushActive ? 0.14 : 0.07);
+      this.auraRingMesh.scale.setScalar((this.rushActive ? 1.18 : 0.96 + this.auraIntensity * 0.15) * pulse);
+      this.auraRingMesh.rotation.y += dt * (this.rushActive ? 3.2 : 1.4);
+      this.auraRingMat.opacity = this.rushActive ? 0.68 : 0.2 + this.auraIntensity * 0.34;
+    } else if (this.auraRingMesh.visible) {
+      this.auraRingMesh.visible = false;
+      this.auraRingMat.opacity = 0;
+    }
 
     const accelX = (targetVx - this.velX) / Math.max(0.008, dt);
     const accelZ = (targetVz - this.velZ) / Math.max(0.008, dt);
@@ -448,8 +662,8 @@ export class PlayerController {
 
     const actualSpeed = Math.hypot(this.velX, this.velZ);
     const relax = 1 - Math.exp(-12 * dt);
-    if (moveMagnitude > 0.05 && actualSpeed > 0.15) {
-      if (!(pose.active && pose.desiredFacingAngle !== null && moveMagnitude <= 0.35)) {
+    if (effectiveMag > 0.05 && actualSpeed > 0.15) {
+      if (!(pose.active && pose.desiredFacingAngle !== null && effectiveMag <= 0.35)) {
         const targetAngle = Math.atan2(this.velX, this.velZ);
         let diff = targetAngle - this.facingAngle;
         while (diff > Math.PI) diff -= Math.PI * 2;
@@ -457,7 +671,7 @@ export class PlayerController {
         this.facingAngle += diff * (1 - Math.exp(-14 * dt));
       }
 
-      this.walkCycle += dt * (8 + moveMagnitude * 7);
+      this.walkCycle += dt * (8 + effectiveMag * 7);
       this.bodyPivot.position.y = Math.abs(Math.sin(this.walkCycle)) * 0.09;
       this.bodyPivot.rotation.z = Math.sin(this.walkCycle) * 0.06;
 
@@ -501,16 +715,18 @@ export class PlayerController {
       this.bodyPivot.rotation.y = this.facingAngle;
     }
 
-    // 2Dハイブリッドスプライトのモーション・向き反転・前面ツール＆斬撃VFX更新
+    // 2Dハイブリッドスプライトのモーション・向き反転・前面ツール＆斬撃VFX更新（3D視点回転対応）
+    const cosAz = Math.cos(cameraAzimuthRad);
+    const sinAz = Math.sin(cameraAzimuthRad);
     const lungeAngle = pose.desiredFacingAngle ?? this.facingAngle;
-    const lungeDirScreenX = (Math.sin(lungeAngle) - Math.cos(lungeAngle)) * Math.SQRT1_2;
+    const lungeDirScreenX = Math.sin(lungeAngle) * cosAz - Math.cos(lungeAngle) * sinAz;
     const spriteActive = this.hybridSprite?.isSpriteActive() ?? false;
     if (this.fallbackShadowMesh !== null) {
       this.fallbackShadowMesh.visible = !spriteActive;
     }
 
     if (this.hybridSprite !== null) {
-      const screenDirX = (this.velX - this.velZ) * Math.SQRT1_2;
+      const screenDirX = this.velX * cosAz - this.velZ * sinAz;
       if (!pose.active && actualSpeed > 0.15) {
         this.hybridSprite.setFacingDirection(screenDirX);
       }
@@ -562,9 +778,9 @@ export class PlayerController {
     this.updateCargoStackMatrices();
 
     // 歩行・ダッシュ時の足元土埃＆移動速度Lv2+でのきらめき放出（Lv1から視認できる閾値）
-    if (actualSpeed > 0.55 && moveMagnitude > 0.14) {
+    if (actualSpeed > 0.55 && effectiveMag > 0.14) {
       const lvl = this.currentSpeedLevel;
-      const moveFactor = Math.min(1.4, 0.4 + moveMagnitude * 0.9);
+      const moveFactor = Math.min(1.8, (0.4 + effectiveMag * 0.9) * (dashingNow ? 1.5 : 1.0));
       const dustRate = (9 + (lvl - 1) * 3.5) * moveFactor;
       this.dustSpawnAccum += dt * dustRate;
       let spawnedDust = 0;
@@ -575,15 +791,17 @@ export class PlayerController {
       }
       if (this.dustSpawnAccum > 2) this.dustSpawnAccum = 2;
 
-      if (lvl >= 2) {
-        const sparkleRate = (5 + (lvl - 2) * 3.2) * moveFactor;
+      if (lvl >= 2 || this.rushActive || this.externalSpeedMult > 1.05 || dashingNow) {
+        const effLvl =
+          dashingNow || this.rushActive || this.externalSpeedMult > 1.05 ? Math.max(2, lvl + 2) : lvl;
+        const sparkleRate = (5 + (effLvl - 2) * 3.2) * moveFactor;
         this.sparkleSpawnAccum += dt * sparkleRate;
-        const burstCount = lvl >= 7 ? 3 : lvl >= 4 ? 2 : 1;
+        const burstCount = effLvl >= 7 ? 3 : effLvl >= 4 ? 2 : 1;
         let spawnedBurst = 0;
         while (this.sparkleSpawnAccum >= 1 && spawnedBurst < 2) {
           this.sparkleSpawnAccum -= 1;
           for (let b = 0; b < burstCount; b++) {
-            this.spawnSpeedSparkle(lvl);
+            this.spawnSpeedSparkle(effLvl);
           }
           spawnedBurst++;
         }
@@ -773,6 +991,8 @@ export class PlayerController {
   public dispose(): void {
     this.hybridSprite?.dispose();
     this.slashEffect.dispose();
+    this.auraRingMat.dispose();
+    this.dashRingMat.dispose();
     for (const geo of this.ownedGeometries) geo.dispose();
     this.ownedGeometries.length = 0;
     this.dustMesh.dispose();

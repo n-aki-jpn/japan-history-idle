@@ -806,9 +806,9 @@ export class JomonWildernessSystem {
           fallbackObj: canopyGroup,
           era: this.eraId,
           id: extraPlotId ? 'giant_tree' : 'tree',
-          width: extraPlotId ? 2.8 : 2.35,
-          height: extraPlotId ? 2.95 : 2.45,
-          shadowRadius: extraPlotId ? 0.78 : 0.65,
+          width: extraPlotId ? 3.35 : 2.75,
+          height: extraPlotId ? 3.5 : 2.88,
+          shadowRadius: extraPlotId ? 0.92 : 0.78,
           category: 'tree',
         }) ?? null;
       if (treeSprite) {
@@ -951,9 +951,9 @@ export class JomonWildernessSystem {
         fallbackObj: stallFallback,
         era: this.eraId,
         id: 'trading_post',
-        width: 2.85,
-        height: 2.85,
-        shadowRadius: 0.95,
+        width: 3.25,
+        height: 3.25,
+        shadowRadius: 1.08,
         category: 'building',
       }) ?? null;
     this.stallSprite = stallSprite;
@@ -1444,6 +1444,42 @@ export class JomonWildernessSystem {
       return this.scratchTreeTargetOut;
     }
     return null;
+  }
+
+  /** 疾風ダッシュ発動時に周囲の対象（イノシシ・大木）を近い順に最大 maxTargets 件取得 */
+  public collectDashTargetsInRadius(
+    px: number,
+    pz: number,
+    radius: number,
+    maxTargets = 3
+  ): PlayerActionTarget[] {
+    if (!this.isJomon) return [];
+    const rSq = radius * radius;
+    const candidates: { distSq: number; target: PlayerActionTarget }[] = [];
+
+    for (const boar of this.boars) {
+      if (!boar.unlocked || !boar.alive || boar.hp <= 0) continue;
+      const distSq = (boar.x - px) ** 2 + (boar.z - pz) ** 2;
+      if (distSq <= rSq) {
+        candidates.push({ distSq, target: { kind: 'spear_hunt', boar, x: boar.x, z: boar.z } });
+      }
+    }
+
+    for (const tree of this.trees) {
+      if (!tree.unlocked || tree.growth < 1 || tree.fallingTimer > 0 || tree.hp <= 0) continue;
+      const distSq = (tree.x - px) ** 2 + (tree.z - pz) ** 2;
+      if (distSq <= rSq) {
+        candidates.push({ distSq, target: { kind: 'axe_chop', tree, x: tree.x, z: tree.z } });
+      }
+    }
+
+    candidates.sort((a, b) => a.distSq - b.distSq);
+    const out: PlayerActionTarget[] = [];
+    for (let i = 0; i < candidates.length && i < maxTargets; i++) {
+      const c = candidates[i];
+      if (c) out.push(c.target);
+    }
+    return out;
   }
 
   public tryPlayerHunt(px: number, pz: number): { x: number; z: number; value: number } | null {

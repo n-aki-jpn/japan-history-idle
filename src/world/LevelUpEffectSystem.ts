@@ -24,12 +24,16 @@ interface FloatingTextSlot {
   age: number;
   maxAge: number;
   baseYOffset: number;
+  followPlayer: boolean;
+  worldX: number;
+  worldZ: number;
+  scaleMult: number;
 }
 
 const PILLAR_DURATION = 0.95;
 const TEXT_DURATION = 1.15;
 const SPARKLE_COUNT = 36;
-const TEXT_POOL_SIZE = 3;
+const TEXT_POOL_SIZE = 4;
 
 /**
  * キャラ＆スタッフのレベルアップ時にプレイヤー周辺へ出現する3D祝福演出システム：
@@ -182,6 +186,10 @@ export class LevelUpEffectSystem {
         age: 0,
         maxAge: TEXT_DURATION,
         baseYOffset: 0,
+        followPlayer: true,
+        worldX: 0,
+        worldZ: 0,
+        scaleMult: 1,
       });
     }
   }
@@ -227,14 +235,25 @@ export class LevelUpEffectSystem {
       this.sparkleMesh.instanceColor.needsUpdate = true;
     }
 
-    // 3. 既存アクティブテキストを少し上にずらして重なりを防止し、空き（または最古）スロットを再利用
+    // 3. 頭上ポップテキストを発火
+    this.spawnPopText(x, z, text, textColor, { followPlayer: true, scaleMult: 1.0, duration: TEXT_DURATION });
+  }
+
+  /** 光の柱を伴わない軽量ポップテキストを発火（会心・コンボ・お宝・達成演出用・同時最大4件） */
+  public spawnPopText(
+    x: number,
+    z: number,
+    text: string,
+    textColor: string,
+    options?: { followPlayer?: boolean; scaleMult?: number; duration?: number }
+  ): void {
     let chosen: FloatingTextSlot | null = null;
     let oldestActive: FloatingTextSlot | null = null;
     for (let i = 0; i < this.textSlots.length; i++) {
       const slot = this.textSlots[i];
       if (!slot) continue;
       if (slot.active) {
-        slot.baseYOffset = Math.min(1.65, slot.baseYOffset + 0.55);
+        slot.baseYOffset = Math.min(1.85, slot.baseYOffset + 0.56);
         if (!oldestActive || slot.age > oldestActive.age) {
           oldestActive = slot;
         }
@@ -243,16 +262,20 @@ export class LevelUpEffectSystem {
       }
     }
     const targetSlot = chosen ?? oldestActive;
-    if (targetSlot) {
-      this.renderTextSlot(targetSlot, text, textColor);
-      targetSlot.active = true;
-      targetSlot.age = 0;
-      targetSlot.maxAge = TEXT_DURATION;
-      targetSlot.baseYOffset = 0;
-      targetSlot.sprite.position.set(x, 2.0, z);
-      targetSlot.sprite.visible = true;
-      targetSlot.material.opacity = 1;
-    }
+    if (!targetSlot) return;
+
+    this.renderTextSlot(targetSlot, text, textColor);
+    targetSlot.active = true;
+    targetSlot.age = 0;
+    targetSlot.maxAge = options?.duration ?? 0.95;
+    targetSlot.baseYOffset = 0;
+    targetSlot.followPlayer = options?.followPlayer ?? false;
+    targetSlot.worldX = x;
+    targetSlot.worldZ = z;
+    targetSlot.scaleMult = options?.scaleMult ?? 0.92;
+    targetSlot.sprite.position.set(x, 2.0, z);
+    targetSlot.sprite.visible = true;
+    targetSlot.material.opacity = 1;
   }
 
   private renderTextSlot(slot: FloatingTextSlot, text: string, textColor: string): void {
@@ -382,8 +405,10 @@ export class LevelUpEffectSystem {
       const y = 2.0 + riseEase * 1.6 + slot.baseYOffset;
 
       const fade = t > 0.72 ? Math.max(0, 1 - (t - 0.72) / 0.28) : 1;
-      slot.sprite.position.set(playerPos.x, y, playerPos.z);
-      slot.sprite.scale.set(3.2 * popScale, 0.8 * popScale, 1);
+      const sx = slot.followPlayer ? playerPos.x : slot.worldX;
+      const sz = slot.followPlayer ? playerPos.z : slot.worldZ;
+      slot.sprite.position.set(sx, y, sz);
+      slot.sprite.scale.set(3.2 * popScale * slot.scaleMult, 0.8 * popScale * slot.scaleMult, 1);
       slot.material.opacity = fade;
     }
   }

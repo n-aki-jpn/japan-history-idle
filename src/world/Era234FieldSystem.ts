@@ -2066,6 +2066,35 @@ export class Era234FieldSystem {
     return this.scratchTargetOut;
   }
 
+  /** 疾風ダッシュ発動時に周囲の採集ノードを近い順に最大 maxTargets 件取得 */
+  public collectDashNodesInRadius(
+    px: number,
+    pz: number,
+    radius: number,
+    maxTargets = 3
+  ): EraResourceNode[] {
+    if (!this.activeEra) return [];
+    const rSq = radius * radius;
+    const candidates: { distSq: number; node: EraResourceNodeRuntime }[] = [];
+
+    for (let i = 0; i < this.nodes.length; i++) {
+      const n = this.nodes[i];
+      if (!n || !n.alive || n.hp <= 0) continue;
+      const distSq = (n.x - px) ** 2 + (n.z - pz) ** 2;
+      if (distSq <= rSq) {
+        candidates.push({ distSq, node: n });
+      }
+    }
+
+    candidates.sort((a, b) => a.distSq - b.distSq);
+    const out: EraResourceNode[] = [];
+    for (let i = 0; i < candidates.length && i < maxTargets; i++) {
+      const c = candidates[i];
+      if (c) out.push(c.node);
+    }
+    return out;
+  }
+
   public damageNode(
     node: EraResourceNode,
     attackerX: number,

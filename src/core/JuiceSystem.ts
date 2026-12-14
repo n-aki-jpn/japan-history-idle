@@ -218,29 +218,111 @@ export class JuiceSystem {
     this.playScheduledTone(587.33, 659.25, 0.08, 0.18, 'sine', 0.1);
   }
 
-  /** キャラ＆スタッフ強化時のレベルアップ演出音（上昇アルペジオ＋きらめき倍音） */
-  public playLevelUp(): void {
+  /** キャラ＆スタッフ強化時のレベルアップ演出音（連続購入時ストリークに応じてピッチ上昇） */
+  public playLevelUp(streak = 0): void {
     this.haptic('medium');
     const ctx = this.audioCtx;
     if (!ctx || ctx.state !== 'running') return;
 
+    const pitchShift = Math.pow(2, Math.min(Math.max(0, streak), 10) / 16);
     // 明るい上昇アルペジオ（C5 - E5 - G5 - C6 - E6）
     const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
     notes.forEach((freq, idx) => {
-      const startOffset = idx * 0.048;
+      const f = freq * pitchShift;
+      const startOffset = idx * 0.045;
       const isLast = idx === notes.length - 1;
       this.playScheduledTone(
-        freq,
-        freq * 1.015,
+        f,
+        f * 1.015,
         startOffset,
         isLast ? 0.34 : 0.16,
         'triangle',
         isLast ? 0.14 : 0.11
       );
     });
-    // きらめく高音倍音シマー（G6 -> C7）
-    this.playScheduledTone(1567.98, 2093.0, 0.14, 0.28, 'sine', 0.075);
-    this.playScheduledTone(2093.0, 2637.02, 0.2, 0.26, 'sine', 0.055);
+    // きらめく高音倍音シマー
+    this.playScheduledTone(1567.98 * pitchShift, 2093.0 * pitchShift, 0.13, 0.28, 'sine', 0.075);
+    this.playScheduledTone(2093.0 * pitchShift, 2637.02 * pitchShift, 0.19, 0.26, 'sine', 0.055);
+  }
+
+  /** 会心ドロップ発生時のきらめくヒットチャイム */
+  public playCritDrop(isSuper: boolean): void {
+    this.haptic(isSuper ? 'medium' : 'light');
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state !== 'running') return;
+
+    this.playScheduledTone(783.99, 1174.66, 0, 0.12, 'triangle', 0.12);
+    this.playScheduledTone(1046.5, 1567.98, 0.045, 0.14, 'sine', 0.11);
+    if (isSuper) {
+      this.playScheduledTone(1567.98, 2349.32, 0.09, 0.22, 'sine', 0.12);
+      this.playScheduledTone(2093.0, 2637.02, 0.14, 0.22, 'triangle', 0.085);
+    }
+  }
+
+  /** コンボ倍率ティア上昇時の軽快な和風ペンタトニック上昇音 */
+  public playComboTier(tier: number): void {
+    this.haptic('light');
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state !== 'running') return;
+
+    const shift = Math.pow(2, Math.max(0, Math.min(4, tier - 1)) * 0.18);
+    this.playScheduledTone(587.33 * shift, 783.99 * shift, 0, 0.11, 'triangle', 0.1);
+    this.playScheduledTone(880.0 * shift, 1174.66 * shift, 0.04, 0.16, 'sine', 0.11);
+  }
+
+  /** 歴史ラッシュ・フィーバー突入時の高揚ファンファーレ */
+  public playRushFeverStart(): void {
+    this.haptic('heavy');
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state !== 'running') return;
+
+    // 低音ドラムアタック
+    this.playScheduledTone(150, 52, 0, 0.24, 'sine', 0.2);
+    // 6音高速上昇ファンファーレ
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98];
+    notes.forEach((freq, idx) => {
+      const isLast = idx === notes.length - 1;
+      this.playScheduledTone(
+        freq,
+        freq * 1.03,
+        idx * 0.042,
+        isLast ? 0.42 : 0.18,
+        'triangle',
+        isLast ? 0.16 : 0.12
+      );
+    });
+    this.playScheduledTone(2093.0, 2637.02, 0.22, 0.36, 'sine', 0.09);
+  }
+
+  /** 黄金のお宝回収時の大当たり（ジャックポット）連打アルペジオ */
+  public playJackpot(): void {
+    this.haptic('heavy');
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state !== 'running') return;
+
+    const notes = [659.25, 783.99, 987.77, 1318.51, 1567.98, 1975.53, 2637.02];
+    notes.forEach((freq, idx) => {
+      const isLast = idx === notes.length - 1;
+      this.playScheduledTone(
+        freq,
+        freq * 1.02,
+        idx * 0.036,
+        isLast ? 0.38 : 0.16,
+        'sine',
+        isLast ? 0.15 : 0.11
+      );
+    });
+  }
+
+  /** 連続プチミッション達成時の爽快3音ベル */
+  public playMissionComplete(): void {
+    this.haptic('medium');
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state !== 'running') return;
+
+    this.playScheduledTone(659.25, 680, 0, 0.13, 'triangle', 0.12);
+    this.playScheduledTone(880.0, 900, 0.055, 0.14, 'triangle', 0.12);
+    this.playScheduledTone(1318.51, 1350, 0.11, 0.28, 'sine', 0.14);
   }
 
   /** オフライン放置収益受取時の祝福チャイム */
@@ -320,6 +402,56 @@ export class JuiceSystem {
     this.playScheduledTone(330, 336, 0.015, 0.30, 'sawtooth', 0.06);
     this.playScheduledTone(587.33, 596, 0.14, 0.22, 'triangle', 0.12);
     this.playScheduledTone(880, 892, 0.21, 0.28, 'sine', 0.12);
+  }
+
+  /** 疾風ダッシュ発動SE（急上昇風切り＋きらめきバースト） */
+  public playDashBurst(): void {
+    this.haptic('medium');
+    this.playScheduledTone(240, 880, 0, 0.13, 'triangle', 0.13);
+    this.playScheduledTone(980, 1480, 0.025, 0.1, 'sine', 0.09);
+  }
+
+  /** レア珍獣・レアキャラ出現時のいたずらチャイム */
+  public playRareAppear(): void {
+    this.haptic('medium');
+    const notes = [587.33, 739.99, 880.0, 1174.66];
+    notes.forEach((freq, idx) => {
+      this.playScheduledTone(freq, freq * 1.03, idx * 0.05, 0.16, 'triangle', 0.11);
+    });
+  }
+
+  /** レア珍獣・レアキャラへの打撃ヒットSE（残りHP減少に応じてピッチ上昇） */
+  public playRareHit(remainingHp: number): void {
+    this.haptic('medium');
+    const pitchBoost = 1 + Math.max(0, 3 - remainingHp) * 0.22;
+    this.playScheduledTone(180, 75, 0, 0.1, 'triangle', 0.14);
+    this.playScheduledTone(660 * pitchBoost, 990 * pitchBoost, 0.01, 0.12, 'sine', 0.12);
+  }
+
+  /** 歴史のひらめきカード選択時の祝福和音ファンファーレ */
+  public playPolicyPick(): void {
+    this.haptic('heavy');
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1567.98];
+    notes.forEach((freq, idx) => {
+      const isLast = idx === notes.length - 1;
+      this.playScheduledTone(
+        freq,
+        freq * 1.015,
+        idx * 0.048,
+        isLast ? 0.36 : 0.18,
+        'triangle',
+        isLast ? 0.14 : 0.11
+      );
+    });
+  }
+
+  /** 天候イベント発生時のやさしいウインドチャイム */
+  public playWeatherShift(): void {
+    this.haptic('light');
+    const notes = [880.0, 1174.66, 1318.51];
+    notes.forEach((freq, idx) => {
+      this.playScheduledTone(freq, freq * 1.01, idx * 0.07, 0.24, 'sine', 0.07);
+    });
   }
 
   private playTone(

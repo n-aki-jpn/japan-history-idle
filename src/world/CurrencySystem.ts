@@ -166,9 +166,9 @@ export class CurrencySystem {
         fallbackObj: this.towerMesh,
         era: era.id,
         id: 'currency_stack',
-        width: 2.1,
-        height: 1.8,
-        shadowRadius: 0.85,
+        width: 2.45,
+        height: 2.1,
+        shadowRadius: 0.98,
       });
       if (this.hybridSprite !== null) {
         this.hybridSprite.group.position.set(this.towerCenter.x, 0, this.towerCenter.z);

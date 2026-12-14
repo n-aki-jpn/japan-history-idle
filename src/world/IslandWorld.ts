@@ -134,6 +134,14 @@ interface CloudClusterDef {
   scale: number;
 }
 
+interface OrbitingCraft {
+  group: THREE.Group;
+  orbitRadius: number;
+  speed: number;
+  phase: number;
+  baseY: number;
+}
+
 const CLOUD_PUFF_OFFSETS: readonly [number, number, number, number][] = [
   [0, 0.08, 0, 1.0],
   [-0.78, -0.05, 0.14, 0.72],
@@ -141,7 +149,8 @@ const CLOUD_PUFF_OFFSETS: readonly [number, number, number, number][] = [
   [-0.32, 0.22, -0.35, 0.68],
   [0.36, 0.18, 0.34, 0.64],
 ];
-const CLOUD_CLUSTER_COUNT = 16;
+const CLOUD_CLUSTER_COUNT = 26;
+const BIRD_COUNT = 12;
 
 /**
  * 時代別の浮島ワールド管理
@@ -167,11 +176,16 @@ export class IslandWorld {
   public readonly deliveryZonePos = new THREE.Vector3(TILE_SIZE * 0.82, 0.05, 0.22);
   public readonly granaryTargetPos = new THREE.Vector3(TILE_SIZE * 1.12, 0.85, -0.22);
   public readonly upgradeTentPos = new THREE.Vector3();
+  public readonly recycleBoxPos = new THREE.Vector3(-2 * TILE_SIZE, 0, 3 * TILE_SIZE);
   private hubGroup: THREE.Group | null = null;
   private granaryBounceTimer = 0;
   private deliveryRingMesh: THREE.Mesh | null = null;
   private upgradeRingMesh: THREE.Mesh | null = null;
   private upgradeTentAffordable = false;
+  private recycleRingMesh: THREE.Mesh | null = null;
+  private recycleBadgeSprite: THREE.Sprite | null = null;
+  private recycleBadgeMat: THREE.SpriteMaterial | null = null;
+  private recycleHighlight = false;
   private flameMesh: THREE.Mesh | null = null;
   private readonly flameBaseScale = new THREE.Vector3(1, 1, 1);
 
@@ -185,6 +199,21 @@ export class IslandWorld {
   private readonly burstParticlesMesh: THREE.InstancedMesh;
   private readonly burstPool: BurstParticle[] = [];
   private readonly waterWaveRings: THREE.Mesh[] = [];
+  private readonly orbitingCrafts: OrbitingCraft[] = [];
+  private birdFlockMesh: THREE.InstancedMesh | null = null;
+  private distantBeaconMeshes: THREE.Mesh[] = [];
+  private readonly extraInstancedMeshes: THREE.InstancedMesh[] = [];
+  private readonly streetFlameMeshes: { mesh: THREE.Mesh; phase: number; baseY: number }[] = [];
+  private volumetricFxMesh: THREE.InstancedMesh | null = null;
+  private readonly volumetricSeeds: {
+    x: number;
+    y: number;
+    z: number;
+    rx: number;
+    rz: number;
+    phase: number;
+    scale: number;
+  }[] = [];
 
   private readonly dummy = new THREE.Object3D();
   private readonly hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -235,8 +264,13 @@ export class IslandWorld {
 
     this.buildOceanEnvironment();
     this.buildStarterIsland();
+    this.buildRecycleBox();
     this.buildIslandRimAndCliffTrim();
     this.buildExpansionPads();
+    this.buildDistantScenery();
+    this.build3DStreetArchitecture();
+    this.buildFloatingIslandUnderbelly();
+    this.buildVolumetricSpaceParticles();
 
     // 外周のふわふわ白い雲（InstancedMesh 1ドローコール、画面外縁を明るく彩る）
     const cloudGeo = this.cachedGeo('cloud_puff', () => new THREE.SphereGeometry(1, 10, 8));
@@ -315,10 +349,10 @@ export class IslandWorld {
     return g;
   }
 
-  /** 海面と波紋リングの構築 */
+  /** 広大な海面と三重波紋リングの構築 */
   private buildOceanEnvironment(): void {
-    const seaGeo = this.cachedGeo('sea_260', () => {
-      const g = new THREE.PlaneGeometry(260, 260);
+    const seaGeo = this.cachedGeo('sea_460', () => {
+      const g = new THREE.PlaneGeometry(460, 460);
       g.rotateX(-Math.PI / 2);
       return g;
     });
@@ -331,13 +365,14 @@ export class IslandWorld {
     const foamMat = this.palette.basic('ocean_foam_ring', {
       color: 0xdcf8ff,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.38,
       depthWrite: false,
     });
-    const baseRadius = (this.era.mapHalfExtentTiles + 1.8) * TILE_SIZE;
-    for (let i = 0; i < 2; i++) {
+    const baseRadius = (this.era.mapHalfExtentTiles + 2.0) * TILE_SIZE;
+    for (let i = 0; i < 3; i++) {
+      const rIn = baseRadius + i * 2.2;
       const ringGeo = this.cachedGeo(`foam_${this.era.id}_${i}`, () => {
-        const g = new THREE.RingGeometry(baseRadius + i * 1.1, baseRadius + 0.16 + i * 1.1, 48);
+        const g = new THREE.RingGeometry(rIn, rIn + 0.18, 56);
         g.rotateX(-Math.PI / 2);
         return g;
       });
@@ -577,6 +612,153 @@ export class IslandWorld {
   }
 
   /**
+   * 背中満タンによる詰みを防ぐ「♻️ 資材リサイクル箱」を全時代の南西広場へ配置
+   * （乗るだけで背中の余剰アイテムを少額換金して空にできる）
+   */
+  private buildRecycleBox(): void {
+    const rx = -2 * TILE_SIZE;
+    const rz = 3 * TILE_SIZE;
+    this.recycleBoxPos.set(rx, 0, rz);
+
+    const g = new THREE.Group();
+    g.position.set(rx, 0, rz);
+
+    // 地面のエメラルド発光リング
+    const ringGeo = this.cachedGeo('recycle_ring_geo', () => {
+      const geo = new THREE.RingGeometry(0.68, 0.92, 24);
+      geo.rotateX(-Math.PI / 2);
+      return geo;
+    });
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.ctx.materials.push(ringMat);
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.y = 0.04;
+    this.recycleRingMesh = ring;
+    g.add(ring);
+
+    const basePad = new THREE.Mesh(
+      this.cachedGeo('recycle_pad_geo', () => new THREE.CylinderGeometry(0.62, 0.68, 0.08, 18)),
+      this.palette.toon('recycle_pad', 0x264b3b)
+    );
+    basePad.position.y = 0.04;
+    basePad.receiveShadow = true;
+    g.add(basePad);
+
+    const id = this.era.id;
+    const woodMat = this.palette.toon('recycle_wood', 0x8b5a2b);
+    const trimMat = this.palette.toon(
+      'recycle_trim',
+      id === 'edo' ? 0xc0392b : id === 'meiji' ? 0x1e8449 : id === 'reiwa' ? 0x34d399 : 0xc48f50
+    );
+
+    if (id === 'jomon') {
+      // 木製かご・丸枠回収桶
+      const tub = new THREE.Mesh(
+        this.cachedGeo('recycle_jomon_tub', () => new THREE.CylinderGeometry(0.5, 0.4, 0.56, 12)),
+        woodMat
+      );
+      tub.position.y = 0.36;
+      tub.castShadow = true;
+      const rim = new THREE.Mesh(
+        this.cachedGeo('recycle_jomon_rim', () => new THREE.TorusGeometry(0.49, 0.06, 8, 16)),
+        trimMat
+      );
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 0.62;
+      g.add(tub, rim);
+    } else if (id === 'edo') {
+      // 町内のリサイクル木箱＋朱漆縁
+      const box = new THREE.Mesh(
+        this.cachedGeo('recycle_edo_box', () => new THREE.BoxGeometry(0.92, 0.58, 0.78)),
+        woodMat
+      );
+      box.position.y = 0.37;
+      box.castShadow = true;
+      const frame = new THREE.Mesh(
+        this.cachedGeo('recycle_edo_frame', () => new THREE.BoxGeometry(0.98, 0.12, 0.84)),
+        trimMat
+      );
+      frame.position.y = 0.66;
+      g.add(box, frame);
+    } else if (id === 'meiji') {
+      // 緑の洋風リサイクルポスト箱
+      const body = new THREE.Mesh(
+        this.cachedGeo('recycle_meiji_box', () => new THREE.BoxGeometry(0.84, 0.82, 0.72)),
+        trimMat
+      );
+      body.position.y = 0.49;
+      body.castShadow = true;
+      const cap = new THREE.Mesh(
+        this.cachedGeo('recycle_meiji_cap', () => new THREE.CylinderGeometry(0.44, 0.46, 0.18, 12)),
+        this.palette.toon('recycle_iron', 0x374151)
+      );
+      cap.position.y = 0.94;
+      g.add(body, cap);
+    } else {
+      // 令和：エメラルド発光スマート回収ポッド
+      const pod = new THREE.Mesh(
+        this.cachedGeo('recycle_reiwa_pod', () => new THREE.CylinderGeometry(0.46, 0.54, 0.86, 14)),
+        this.palette.toon('recycle_white', 0xf4faff)
+      );
+      pod.position.y = 0.5;
+      pod.castShadow = true;
+      const band = new THREE.Mesh(
+        this.cachedGeo('recycle_reiwa_band', () => new THREE.TorusGeometry(0.5, 0.05, 8, 18)),
+        this.palette.basic('recycle_reiwa_glow', { color: 0x34d399 })
+      );
+      band.rotation.x = Math.PI / 2;
+      band.position.y = 0.84;
+      g.add(pod, band);
+    }
+
+    // 頭上 ♻️ 小型アイコンバッジ（通常時・近接時／満タン時のみ表示）
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = 'rgba(14, 34, 28, 0.92)';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.arc(64, 64, 52, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '900 58px "Segoe UI Emoji", "Hiragino Kaku Gothic ProN", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#52f09a';
+      ctx.fillText('♻', 64, 67);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.ctx.textures.push(tex);
+    const badgeMat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      opacity: 0,
+      depthTest: false,
+    });
+    this.ctx.materials.push(badgeMat);
+    const badge = new THREE.Sprite(badgeMat);
+    badge.position.set(0, 1.55, 0);
+    badge.scale.set(0.95, 0.95, 1);
+    badge.renderOrder = 16;
+    badge.visible = false;
+    this.recycleBadgeMat = badgeMat;
+    this.recycleBadgeSprite = badge;
+    g.add(badge);
+
+    this.rootGroup.add(g);
+  }
+
+  /**
    * 初期浮島の外周エッジを自動検出し、時代別の縁取りリップ＆崖面ディテールを
    * すべて InstancedMesh にバッチ化して配置（60fps維持＆100% dispose対応）
    */
@@ -740,24 +922,771 @@ export class IslandWorld {
     }
   }
 
-  /** 外周海上に浮かぶ16個のふわふわ雲クラスタを初期化 */
+  /** 外周海上に浮かぶ2層・26個のふわふわ雲クラスタを初期化 */
   private initCloudClusters(): void {
-    const innerR = (this.era.mapHalfExtentTiles + 5.4) * TILE_SIZE;
-    const bandR = 4.2 * TILE_SIZE;
+    const nearR = (this.era.mapHalfExtentTiles + 5.6) * TILE_SIZE;
+    const farR = (this.era.mapHalfExtentTiles + 10.2) * TILE_SIZE;
     for (let i = 0; i < CLOUD_CLUSTER_COUNT; i++) {
-      const angle = (i / CLOUD_CLUSTER_COUNT) * Math.PI * 2 + (i % 2 === 0 ? 0.12 : -0.08);
-      const r = innerR + ((i * 37) % 10) / 10 * bandR;
+      const angle = (i / CLOUD_CLUSTER_COUNT) * Math.PI * 2 + (i % 2 === 0 ? 0.14 : -0.09);
+      const isOuter = i % 2 === 1;
+      const r = (isOuter ? farR : nearR) + ((i * 29) % 10) * 0.65;
       this.clouds.push({
         baseX: Math.cos(angle) * r,
-        baseY: 2.6 + ((i * 23) % 10) * 0.16,
+        baseY: (isOuter ? 3.8 : 2.3) + ((i * 23) % 10) * 0.18,
         baseZ: Math.sin(angle) * r,
-        driftSpeed: 0.18 + (i % 4) * 0.05,
-        driftRange: 1.6 + (i % 3) * 0.7,
+        driftSpeed: 0.16 + (i % 4) * 0.05,
+        driftRange: 1.8 + (i % 3) * 0.85,
         phase: i * 1.37,
-        scale: 1.55 + (i % 4) * 0.32,
+        scale: (isOuter ? 2.15 : 1.72) + (i % 4) * 0.28,
       });
     }
     this.updateClouds(0);
+  }
+
+  /** 外周海の衛星離島群・時代別ランドマーク・帆船/蒸気船/飛行船・渡り鳥の群れを構築 */
+  private buildDistantScenery(): void {
+    const id = this.era.id;
+    const M = this.era.mapHalfExtentTiles;
+    const isletSlots: Array<{ gx: number; gz: number; scale: number; rot: number }> = [
+      { gx: -(M + 0.8), gz: -(M + 3.4), scale: 1.55, rot: 0.3 },  // 北西・右海ポケット
+      { gx: -(M + 3.4), gz: -(M + 0.8), scale: 1.48, rot: -0.4 }, // 北西・左海ポケット
+      { gx: -(M + 2.9), gz: -(M + 2.9), scale: 1.85, rot: 0.15 }, // 北西正面フラグシップ離島
+      { gx: M + 0.8, gz: M + 3.4, scale: 1.5, rot: 2.2 },         // 南東・左海ポケット
+      { gx: M + 3.4, gz: M + 0.8, scale: 1.45, rot: -1.8 },       // 南東・右海ポケット
+      { gx: M + 2.9, gz: M + 2.9, scale: 1.75, rot: 1.1 },        // 南東正面離島
+    ];
+
+    const rockGeo = this.cachedGeo('dist_islet_rock', () => new THREE.BoxGeometry(2.6, 0.72, 2.6));
+    const soilGeo = this.cachedGeo('dist_islet_soil', () => new THREE.BoxGeometry(2.75, 0.42, 2.75));
+    const topGeo = this.cachedGeo('dist_islet_top', () => new THREE.BoxGeometry(2.85, 0.18, 2.85));
+    const treeTrunkGeo = this.cachedGeo('dist_tree_trunk', () => new THREE.CylinderGeometry(0.11, 0.15, 0.68, 7));
+    const treeCrownGeo = this.cachedGeo('dist_tree_crown', () => new THREE.DodecahedronGeometry(0.48, 0));
+
+    const rockMat = this.palette.toon('dist_rock', this.getRockColor());
+    const soilMat = this.palette.toon('dist_soil', this.era.cliffSoilColor);
+    const topMat = this.palette.toon('dist_top', id === 'reiwa' ? 0xddebf8 : this.era.groundColor);
+    const trunkMat = this.palette.toon('dist_trunk', 0x6b442b);
+    const foliageMat = this.palette.toon('dist_foliage', id === 'edo' ? 0x3b8444 : 0x5bbd4a);
+
+    for (let i = 0; i < isletSlots.length; i++) {
+      const slot = isletSlots[i]!;
+      const ix = slot.gx * TILE_SIZE;
+      const iz = slot.gz * TILE_SIZE;
+
+      const islet = new THREE.Group();
+      islet.position.set(ix, -0.08, iz);
+      islet.rotation.y = slot.rot;
+      islet.scale.setScalar(slot.scale);
+
+      const lower = new THREE.Mesh(rockGeo, rockMat);
+      lower.position.y = -0.58;
+      const mid = new THREE.Mesh(soilGeo, soilMat);
+      mid.position.y = -0.18;
+      const top = new THREE.Mesh(topGeo, topMat);
+      top.position.y = 0.04;
+      top.receiveShadow = true;
+      islet.add(lower, mid, top);
+
+      // 小さな木のクラスタ
+      if (id !== 'reiwa') {
+        for (const [tx, tz] of [[-0.55, -0.35], [0.58, 0.32]] as [number, number][]) {
+          const trunk = new THREE.Mesh(treeTrunkGeo, trunkMat);
+          trunk.position.set(tx, 0.44, tz);
+          const crown = new THREE.Mesh(treeCrownGeo, foliageMat);
+          crown.position.set(tx, 0.9, tz);
+          islet.add(trunk, crown);
+        }
+      }
+
+      // 時代別の遠景ランドマーク
+      if (id === 'edo' && i % 2 === 0) {
+        // 朱塗りの海辺鳥居
+        const toriiMat = this.palette.toon('dist_torii', 0xd6322c);
+        const pillarGeo = this.cachedGeo('dist_torii_p', () => new THREE.CylinderGeometry(0.08, 0.09, 1.05, 7));
+        const lintelGeo = this.cachedGeo('dist_torii_l', () => new THREE.BoxGeometry(1.15, 0.11, 0.14));
+        const pL = new THREE.Mesh(pillarGeo, toriiMat);
+        pL.position.set(-0.34, 0.62, 0.62);
+        const pR = new THREE.Mesh(pillarGeo, toriiMat);
+        pR.position.set(0.34, 0.62, 0.62);
+        const l1 = new THREE.Mesh(lintelGeo, toriiMat);
+        l1.position.set(0, 1.12, 0.62);
+        islet.add(pL, pR, l1);
+      } else if (id === 'meiji' && i % 2 === 0) {
+        // 赤レンガ灯台＋回転光ビーム
+        const lhBrick = this.palette.toon('dist_lh_brick', 0xb85040);
+        const beaconMat = this.palette.basic('dist_lh_glow', { color: 0xfff08a });
+        const body = new THREE.Mesh(
+          this.cachedGeo('dist_lh_body', () => new THREE.CylinderGeometry(0.22, 0.34, 1.45, 10)),
+          lhBrick
+        );
+        body.position.set(0, 0.82, 0);
+        const lamp = new THREE.Mesh(
+          this.cachedGeo('dist_lh_lamp', () => new THREE.SphereGeometry(0.2, 8, 8)),
+          beaconMat
+        );
+        lamp.position.set(0, 1.65, 0);
+        this.distantBeaconMeshes.push(lamp);
+        islet.add(body, lamp);
+      } else if (id === 'reiwa') {
+        // 未来の海上ソーラー＋シアン発光パイロン
+        const pylon = new THREE.Mesh(
+          this.cachedGeo('dist_reiwa_pylon', () => new THREE.CylinderGeometry(0.14, 0.24, 1.65, 8)),
+          this.palette.toon('dist_reiwa_metal', 0xd8e8f8)
+        );
+        pylon.position.set(0, 0.92, 0);
+        const halo = new THREE.Mesh(
+          this.cachedGeo('dist_reiwa_halo', () => new THREE.TorusGeometry(0.45, 0.04, 8, 18)),
+          this.palette.basic('dist_reiwa_glow', { color: 0x4ceeff })
+        );
+        halo.rotation.x = Math.PI / 2;
+        halo.position.set(0, 1.45, 0);
+        this.distantBeaconMeshes.push(halo);
+        islet.add(pylon, halo);
+      }
+
+      this.rootGroup.add(islet);
+    }
+
+    // 時代別の周回船／蒸気船／飛行船（3隻）
+    const craftRadiusBase = (this.era.mapHalfExtentTiles + 2.1) * TILE_SIZE;
+    const craftCount = 3;
+    for (let c = 0; c < craftCount; c++) {
+      const g = new THREE.Group();
+      const hullColor = id === 'jomon' ? 0x7c4e29 : id === 'edo' ? 0x8b5a2b : id === 'meiji' ? 0x2b303a : 0xf4f8ff;
+      const hullMat = this.palette.toon(`dist_hull_${id}`, hullColor);
+      const hull = new THREE.Mesh(
+        this.cachedGeo('dist_hull_geo', () => new THREE.BoxGeometry(0.65, 0.34, 1.65)),
+        hullMat
+      );
+      g.add(hull);
+
+      if (id === 'edo') {
+        const sail = new THREE.Mesh(
+          this.cachedGeo('dist_edo_sail', () => new THREE.BoxGeometry(0.95, 1.15, 0.06)),
+          this.palette.toon('dist_sail_white', 0xfcfbf4)
+        );
+        sail.position.set(0, 0.78, 0.05);
+        g.add(sail);
+      } else if (id === 'meiji') {
+        const stack = new THREE.Mesh(
+          this.cachedGeo('dist_meiji_stack', () => new THREE.CylinderGeometry(0.11, 0.13, 0.8, 8)),
+          this.palette.toon('dist_stack_red', 0xb84032)
+        );
+        stack.position.set(0, 0.56, -0.1);
+        g.add(stack);
+      } else if (id === 'reiwa') {
+        const fin = new THREE.Mesh(
+          this.cachedGeo('dist_reiwa_fin', () => new THREE.BoxGeometry(1.3, 0.08, 0.5)),
+          this.palette.basic('dist_airship_cyan', { color: 0x4ceeff })
+        );
+        fin.position.set(0, 0.08, -0.2);
+        g.add(fin);
+      }
+
+      const scale = id === 'jomon' ? 0.95 : 1.18;
+      g.scale.setScalar(scale);
+      this.rootGroup.add(g);
+      this.orbitingCrafts.push({
+        group: g,
+        orbitRadius: craftRadiusBase + c * 1.45,
+        speed: (id === 'reiwa' ? 0.14 : 0.075) * (c % 2 === 0 ? 1 : -0.85),
+        phase: (c / craftCount) * Math.PI * 2,
+        baseY: id === 'reiwa' ? 3.8 + c * 0.65 : -0.28,
+      });
+    }
+
+    // 縄文・江戸の空をゆったり旋回する白い鳥の群れ（InstancedMesh 1ドローコール）
+    if (id === 'jomon' || id === 'edo') {
+      const birdGeo = this.cachedGeo('dist_bird', () => new THREE.BoxGeometry(0.28, 0.05, 0.12));
+      const birdMat = this.palette.basic('dist_bird_white', { color: 0xffffff });
+      const birdInst = new THREE.InstancedMesh(birdGeo, birdMat, BIRD_COUNT);
+      birdInst.frustumCulled = false;
+      this.birdFlockMesh = birdInst;
+      this.rootGroup.add(birdInst);
+    }
+  }
+
+  /** 全4時代の3D立体建築（門・街路灯/かがり火・アーチ橋・角櫓/ホロモニュメント） */
+  private build3DStreetArchitecture(): void {
+    const id = this.era.id;
+
+    if (id === 'jomon') {
+      const logMat = this.palette.toon('arch_jomon_log', 0x7b4c26);
+      const ropeMat = this.palette.toon('arch_jomon_rope', 0xe6c88a);
+      const stoneMat = this.palette.toon('arch_jomon_stone', this.getRockColor());
+      const coalMat = this.palette.toon('arch_jomon_coal', 0x3b2a22);
+      const flameMat = this.palette.basic('arch_jomon_flame', { color: 0xff8a24 });
+
+      const pillarGeo = this.cachedGeo('jomon_gate_p', () => new THREE.CylinderGeometry(0.14, 0.19, 2.75, 8));
+      const beamGeo = this.cachedGeo('jomon_gate_b', () => new THREE.CylinderGeometry(0.12, 0.12, 3.3, 8));
+      beamGeo.rotateZ(Math.PI / 2);
+      const beadGeo = this.cachedGeo('jomon_gate_bead', () => new THREE.DodecahedronGeometry(0.16, 0));
+
+      // 北南街道の3D丸太アーチ門（導線を塞がない幅±1.35・梁高さ2.65）
+      for (const gz of [-3.4, 4.2]) {
+        const g = new THREE.Group();
+        g.position.set(0, 0, gz * TILE_SIZE);
+        for (const sx of [-1.35, 1.35]) {
+          const post = new THREE.Mesh(pillarGeo, logMat);
+          post.position.set(sx, 1.36, 0);
+          post.castShadow = true;
+          g.add(post);
+        }
+        const beam = new THREE.Mesh(beamGeo, logMat);
+        beam.position.set(0, 2.65, 0);
+        beam.castShadow = true;
+        g.add(beam);
+        for (let b = -1; b <= 1; b++) {
+          const dec = new THREE.Mesh(beadGeo, ropeMat);
+          dec.position.set(b * 0.55, 2.52, 0.08);
+          g.add(dec);
+        }
+        this.rootGroup.add(g);
+      }
+
+      // 広場四隅の3Dかがり火スタンド（揺らぐ3D炎付き）
+      const standPostGeo = this.cachedGeo('jomon_brazier_post', () => new THREE.CylinderGeometry(0.05, 0.07, 1.05, 6));
+      const bowlGeo = this.cachedGeo('jomon_brazier_bowl', () => new THREE.CylinderGeometry(0.28, 0.16, 0.24, 8));
+      const flameGeo = this.cachedGeo('jomon_brazier_flame', () => new THREE.ConeGeometry(0.18, 0.45, 7));
+      const brazierSpots: readonly [number, number][] = [
+        [-3.2, -2.1],
+        [1.45, -2.1],
+        [-3.2, 2.2],
+        [3.1, 2.2],
+      ];
+      for (let i = 0; i < brazierSpots.length; i++) {
+        const [gx, gz] = brazierSpots[i]!;
+        const g = new THREE.Group();
+        g.position.set(gx * TILE_SIZE, 0, gz * TILE_SIZE);
+        const leg = new THREE.Mesh(standPostGeo, logMat);
+        leg.position.y = 0.52;
+        leg.castShadow = true;
+        const bowl = new THREE.Mesh(bowlGeo, coalMat);
+        bowl.position.y = 1.08;
+        bowl.castShadow = true;
+        const flame = new THREE.Mesh(flameGeo, flameMat);
+        flame.position.y = 1.34;
+        g.add(leg, bowl, flame);
+        this.streetFlameMeshes.push({ mesh: flame, phase: i * 1.4, baseY: 1.34 });
+        this.rootGroup.add(g);
+      }
+
+      // 南端滝上流の3D木橋（(-1, 5.45)）
+      const bridge = new THREE.Group();
+      bridge.position.set(-1 * TILE_SIZE, 0.05, 5.45 * TILE_SIZE);
+      const plankGeo = this.cachedGeo('jomon_bridge_plank', () => new THREE.BoxGeometry(1.75, 0.14, 0.34));
+      for (let p = -2; p <= 2; p++) {
+        const plank = new THREE.Mesh(plankGeo, logMat);
+        plank.position.set(0, 0.18 - Math.abs(p) * 0.04, p * 0.36);
+        plank.castShadow = true;
+        plank.receiveShadow = true;
+        bridge.add(plank);
+      }
+      const railGeo = this.cachedGeo('jomon_bridge_rail', () => new THREE.BoxGeometry(0.09, 0.46, 0.09));
+      for (const rx of [-0.82, 0.82]) {
+        for (const rz of [-0.65, 0.65]) {
+          const rp = new THREE.Mesh(railGeo, ropeMat);
+          rp.position.set(rx, 0.36, rz);
+          rp.castShadow = true;
+          bridge.add(rp);
+        }
+      }
+      this.rootGroup.add(bridge);
+
+      // 北辺の3D立石ストーンサークル風モニュメント
+      const monoGeo = this.cachedGeo('jomon_monolith', () => new THREE.CylinderGeometry(0.18, 0.34, 1.55, 6));
+      for (let m = 0; m < 3; m++) {
+        const monolith = new THREE.Mesh(monoGeo, stoneMat);
+        monolith.position.set((-2.5 + m * 2.5) * TILE_SIZE, 0.72, -5.65 * TILE_SIZE);
+        monolith.rotation.set((m - 1) * 0.08, m * 0.8, (1 - m) * 0.06);
+        monolith.castShadow = true;
+        this.rootGroup.add(monolith);
+      }
+    } else if (id === 'edo') {
+      const vermilionMat = this.palette.toon('arch_edo_vermilion', 0xd6342c);
+      const darkWoodMat = this.palette.toon('arch_edo_dark', 0x3b261c);
+      const plasterMat = this.palette.toon('arch_edo_wall', 0xf6f3ea);
+      const roofMat = this.palette.toon('arch_edo_roof', 0x303946);
+      const stoneMat = this.palette.toon('arch_edo_stone', 0x9aa4ae);
+      const glowMat = this.palette.basic('arch_edo_glow', { color: 0xffd670 });
+      const goldMat = this.palette.toon('arch_edo_gold', 0xffcc33);
+
+      // 3D大鳥居（北中央通り）＆冠木門（南中央通り）
+      const colGeo = this.cachedGeo('edo_torii_col', () => new THREE.CylinderGeometry(0.14, 0.18, 3.0, 10));
+      const kasagiGeo = this.cachedGeo('edo_torii_kasagi', () => new THREE.BoxGeometry(3.85, 0.24, 0.36));
+      const nukiGeo = this.cachedGeo('edo_torii_nuki', () => new THREE.BoxGeometry(3.3, 0.16, 0.22));
+      const plaqueGeo = this.cachedGeo('edo_torii_plaque', () => new THREE.BoxGeometry(0.32, 0.42, 0.18));
+
+      const torii = new THREE.Group();
+      torii.position.set(0.5 * TILE_SIZE, 0, -3.6 * TILE_SIZE);
+      for (const sx of [-1.35, 1.35]) {
+        const col = new THREE.Mesh(colGeo, vermilionMat);
+        col.position.set(sx, 1.5, 0);
+        col.castShadow = true;
+        torii.add(col);
+      }
+      const kasagi = new THREE.Mesh(kasagiGeo, darkWoodMat);
+      kasagi.position.set(0, 3.05, 0);
+      kasagi.castShadow = true;
+      const under = new THREE.Mesh(nukiGeo, vermilionMat);
+      under.position.set(0, 2.86, 0);
+      const nuki = new THREE.Mesh(nukiGeo, vermilionMat);
+      nuki.position.set(0, 2.35, 0);
+      const plaque = new THREE.Mesh(plaqueGeo, darkWoodMat);
+      plaque.position.set(0, 2.62, 0.08);
+      torii.add(kasagi, under, nuki, plaque);
+      this.rootGroup.add(torii);
+
+      const gate = new THREE.Group();
+      gate.position.set(0.5 * TILE_SIZE, 0, 4.6 * TILE_SIZE);
+      for (const sx of [-1.35, 1.35]) {
+        const post = new THREE.Mesh(colGeo, darkWoodMat);
+        post.position.set(sx, 1.4, 0);
+        post.castShadow = true;
+        gate.add(post);
+      }
+      const lintel = new THREE.Mesh(kasagiGeo, roofMat);
+      lintel.position.set(0, 2.82, 0);
+      lintel.castShadow = true;
+      const ridge = new THREE.Mesh(nukiGeo, darkWoodMat);
+      ridge.position.set(0, 3.02, 0);
+      gate.add(lintel, ridge);
+      this.rootGroup.add(gate);
+
+      // 3D石灯籠（大通り脇 6基）
+      const lBaseGeo = this.cachedGeo('edo_lantern_base', () => new THREE.BoxGeometry(0.46, 0.24, 0.46));
+      const lShaftGeo = this.cachedGeo('edo_lantern_shaft', () => new THREE.CylinderGeometry(0.11, 0.14, 0.72, 8));
+      const lCoreGeo = this.cachedGeo('edo_lantern_core', () => new THREE.BoxGeometry(0.28, 0.26, 0.28));
+      const lRoofGeo = this.cachedGeo('edo_lantern_roof', () => new THREE.ConeGeometry(0.42, 0.28, 4));
+      for (const gx of [-1.25, 2.25]) {
+        for (const gz of [-2.4, 1.4, 4.6]) {
+          const l = new THREE.Group();
+          l.position.set(gx * TILE_SIZE, 0, gz * TILE_SIZE);
+          const b = new THREE.Mesh(lBaseGeo, stoneMat);
+          b.position.y = 0.12;
+          const s = new THREE.Mesh(lShaftGeo, stoneMat);
+          s.position.y = 0.6;
+          s.castShadow = true;
+          const c = new THREE.Mesh(lCoreGeo, glowMat);
+          c.position.y = 1.08;
+          const r = new THREE.Mesh(lRoofGeo, stoneMat);
+          r.rotation.y = Math.PI / 4;
+          r.position.y = 1.34;
+          r.castShadow = true;
+          l.add(b, s, c, r);
+          this.rootGroup.add(l);
+        }
+      }
+
+      // 南端城下堀の3D朱塗り太鼓橋
+      const bridge = new THREE.Group();
+      bridge.position.set(-0.5 * TILE_SIZE, 0.08, 6.5 * TILE_SIZE);
+      const deckGeo = this.cachedGeo('edo_bridge_deck', () => new THREE.BoxGeometry(2.2, 0.16, 0.38));
+      for (let p = -2; p <= 2; p++) {
+        const step = new THREE.Mesh(deckGeo, darkWoodMat);
+        step.position.set(0, 0.26 - Math.abs(p) * 0.07, p * 0.36);
+        step.castShadow = true;
+        bridge.add(step);
+      }
+      const giboshiGeo = this.cachedGeo('edo_giboshi', () => new THREE.SphereGeometry(0.1, 8, 8));
+      const bPostGeo = this.cachedGeo('edo_bpost', () => new THREE.BoxGeometry(0.12, 0.65, 0.12));
+      for (const rx of [-1.05, 1.05]) {
+        for (const rz of [-0.7, 0.7]) {
+          const bp = new THREE.Mesh(bPostGeo, vermilionMat);
+          bp.position.set(rx, 0.45, rz);
+          bp.castShadow = true;
+          const gb = new THREE.Mesh(giboshiGeo, goldMat);
+          gb.position.set(rx, 0.82, rz);
+          bridge.add(bp, gb);
+        }
+      }
+      this.rootGroup.add(bridge);
+
+      // 島北西・北東外周の3D白壁角櫓（2基）
+      const yaguraBaseGeo = this.cachedGeo('edo_yagura_b', () => new THREE.BoxGeometry(1.75, 0.9, 1.75));
+      const yaguraBodyGeo = this.cachedGeo('edo_yagura_w', () => new THREE.BoxGeometry(1.35, 1.15, 1.35));
+      const yaguraRoofGeo = this.cachedGeo('edo_yagura_r', () => new THREE.ConeGeometry(1.35, 0.75, 4));
+      for (const sx of [-6.3, 6.3]) {
+        const yag = new THREE.Group();
+        yag.position.set(sx * TILE_SIZE, 0, -6.3 * TILE_SIZE);
+        const yb = new THREE.Mesh(yaguraBaseGeo, stoneMat);
+        yb.position.y = 0.45;
+        yb.castShadow = true;
+        const yw = new THREE.Mesh(yaguraBodyGeo, plasterMat);
+        yw.position.y = 1.46;
+        yw.castShadow = true;
+        const yr = new THREE.Mesh(yaguraRoofGeo, roofMat);
+        yr.rotation.y = Math.PI / 4;
+        yr.position.y = 2.4;
+        yr.castShadow = true;
+        yag.add(yb, yw, yr);
+        this.rootGroup.add(yag);
+      }
+    } else if (id === 'meiji') {
+      const brickMat = this.palette.toon('arch_meiji_brick', 0xb85040);
+      const stoneTrimMat = this.palette.toon('arch_meiji_trim', 0xf2ebe0);
+      const ironMat = this.palette.toon('arch_meiji_iron', 0x262e3a);
+      const lampMat = this.palette.basic('arch_meiji_lamp', { color: 0xffe992 });
+
+      // 3D赤レンガ凱旋アーチ門（2基）
+      const pierGeo = this.cachedGeo('meiji_arch_pier', () => new THREE.BoxGeometry(0.46, 2.7, 0.56));
+      const crownGeo = this.cachedGeo('meiji_arch_crown', () => new THREE.BoxGeometry(3.75, 0.48, 0.62));
+      const keystoneGeo = this.cachedGeo('meiji_arch_key', () => new THREE.BoxGeometry(0.54, 0.6, 0.68));
+      for (const gz of [-3.8, 5.2]) {
+        const arch = new THREE.Group();
+        arch.position.set(0.5 * TILE_SIZE, 0, gz * TILE_SIZE);
+        for (const sx of [-1.42, 1.42]) {
+          const p = new THREE.Mesh(pierGeo, brickMat);
+          p.position.set(sx, 1.35, 0);
+          p.castShadow = true;
+          arch.add(p);
+        }
+        const crown = new THREE.Mesh(crownGeo, brickMat);
+        crown.position.set(0, 2.75, 0);
+        crown.castShadow = true;
+        const cap = new THREE.Mesh(keystoneGeo, stoneTrimMat);
+        cap.position.set(0, 2.78, 0);
+        arch.add(crown, cap);
+        this.rootGroup.add(arch);
+      }
+
+      // 3D鉄製ガス街灯（大通り沿い 6基）
+      const lBaseGeo = this.cachedGeo('meiji_lamp_base', () => new THREE.CylinderGeometry(0.14, 0.2, 0.36, 8));
+      const lPoleGeo = this.cachedGeo('meiji_lamp_pole', () => new THREE.CylinderGeometry(0.055, 0.08, 1.9, 8));
+      const lOrbGeo = this.cachedGeo('meiji_lamp_orb', () => new THREE.SphereGeometry(0.22, 10, 8));
+      for (const gx of [-1.25, 2.25]) {
+        for (const gz of [-2.4, 1.4, 5.2]) {
+          const g = new THREE.Group();
+          g.position.set(gx * TILE_SIZE, 0, gz * TILE_SIZE);
+          const lb = new THREE.Mesh(lBaseGeo, ironMat);
+          lb.position.y = 0.18;
+          const lp = new THREE.Mesh(lPoleGeo, ironMat);
+          lp.position.y = 1.2;
+          lp.castShadow = true;
+          const lo = new THREE.Mesh(lOrbGeo, lampMat);
+          lo.position.y = 2.24;
+          g.add(lb, lp, lo);
+          this.rootGroup.add(g);
+        }
+      }
+
+      // 南端運河の3D鉄骨トラス運河橋
+      const bridge = new THREE.Group();
+      bridge.position.set(-0.5 * TILE_SIZE, 0.08, 7.5 * TILE_SIZE);
+      const deck = new THREE.Mesh(
+        this.cachedGeo('meiji_bridge_deck', () => new THREE.BoxGeometry(2.4, 0.16, 1.85)),
+        stoneTrimMat
+      );
+      deck.position.y = 0.14;
+      deck.castShadow = true;
+      bridge.add(deck);
+      const trussBeamGeo = this.cachedGeo('meiji_truss_top', () => new THREE.BoxGeometry(0.1, 0.12, 1.75));
+      const trussPostGeo = this.cachedGeo('meiji_truss_post', () => new THREE.BoxGeometry(0.1, 0.86, 0.1));
+      for (const sx of [-1.1, 1.1]) {
+        const top = new THREE.Mesh(trussBeamGeo, ironMat);
+        top.position.set(sx, 0.96, 0);
+        top.castShadow = true;
+        bridge.add(top);
+        for (const sz of [-0.75, 0, 0.75]) {
+          const post = new THREE.Mesh(trussPostGeo, ironMat);
+          post.position.set(sx, 0.56, sz);
+          post.castShadow = true;
+          bridge.add(post);
+        }
+      }
+      this.rootGroup.add(bridge);
+
+      // 島外周の3D赤レンガ煙突タワー（2基）
+      const stackGeo = this.cachedGeo('meiji_chimney_body', () => new THREE.CylinderGeometry(0.32, 0.48, 2.8, 12));
+      const rimGeo = this.cachedGeo('meiji_chimney_rim', () => new THREE.CylinderGeometry(0.4, 0.36, 0.22, 12));
+      for (const sx of [-7.3, 7.3]) {
+        const ch = new THREE.Group();
+        ch.position.set(sx * TILE_SIZE, 0, -7.3 * TILE_SIZE);
+        const body = new THREE.Mesh(stackGeo, brickMat);
+        body.position.y = 1.4;
+        body.castShadow = true;
+        const rim = new THREE.Mesh(rimGeo, ironMat);
+        rim.position.y = 2.85;
+        ch.add(body, rim);
+        this.rootGroup.add(ch);
+      }
+    } else {
+      const whiteMat = this.palette.toon('arch_reiwa_white', 0xf2f8ff);
+      const darkAlloyMat = this.palette.toon('arch_reiwa_alloy', 0x263850);
+      const cyanGlowMat = this.palette.basic('arch_reiwa_cyan', { color: 0x42ecff });
+      const bridgeGlassMat = this.palette.basic('arch_reiwa_glass', {
+        color: 0x5aeaff,
+        transparent: true,
+        opacity: 0.72,
+      });
+
+      // 3Dサイバー光アーチゲート（中央スマート大通り 2基）
+      const colGeo = this.cachedGeo('reiwa_gate_col', () => new THREE.BoxGeometry(0.34, 2.85, 0.34));
+      const topGeo = this.cachedGeo('reiwa_gate_top', () => new THREE.BoxGeometry(3.75, 0.28, 0.42));
+      const ringGeo = this.cachedGeo('reiwa_gate_ring', () => new THREE.TorusGeometry(0.45, 0.055, 8, 20));
+      for (const gz of [-3.8, 5.6]) {
+        const gate = new THREE.Group();
+        gate.position.set(0.5 * TILE_SIZE, 0, gz * TILE_SIZE);
+        for (const sx of [-1.45, 1.45]) {
+          const p = new THREE.Mesh(colGeo, whiteMat);
+          p.position.set(sx, 1.42, 0);
+          p.castShadow = true;
+          const strip = new THREE.Mesh(colGeo, cyanGlowMat);
+          strip.scale.set(0.35, 0.85, 1.06);
+          strip.position.set(sx, 1.42, 0);
+          gate.add(p, strip);
+        }
+        const top = new THREE.Mesh(topGeo, darkAlloyMat);
+        top.position.set(0, 2.9, 0);
+        top.castShadow = true;
+        const neon = new THREE.Mesh(topGeo, cyanGlowMat);
+        neon.scale.set(0.92, 0.32, 1.06);
+        neon.position.set(0, 2.82, 0);
+        const holo = new THREE.Mesh(ringGeo, cyanGlowMat);
+        holo.position.set(0, 3.45, 0);
+        this.ctx.spinners.push({ obj: holo, axis: 'y', speed: 1.4 });
+        gate.add(top, neon, holo);
+        this.rootGroup.add(gate);
+      }
+
+      // 3Dネオンエネルギー街灯パイロン（6基）
+      const pyGeo = this.cachedGeo('reiwa_pylon_col', () => new THREE.CylinderGeometry(0.08, 0.14, 1.8, 8));
+      const cryGeo = this.cachedGeo('reiwa_pylon_cry', () => new THREE.OctahedronGeometry(0.2, 0));
+      for (const gx of [-1.25, 2.25]) {
+        for (const gz of [-2.4, 1.5, 5.6]) {
+          const p = new THREE.Group();
+          p.position.set(gx * TILE_SIZE, 0, gz * TILE_SIZE);
+          const col = new THREE.Mesh(pyGeo, whiteMat);
+          col.position.y = 0.9;
+          col.castShadow = true;
+          const cry = new THREE.Mesh(cryGeo, cyanGlowMat);
+          cry.position.y = 2.08;
+          this.ctx.spinners.push({ obj: cry, axis: 'y', speed: 1.8 });
+          p.add(col, cry);
+          this.rootGroup.add(p);
+        }
+      }
+
+      // 南端LED運河の3D光るガラス・スカイブリッジ
+      const sBridge = new THREE.Group();
+      sBridge.position.set(-0.5 * TILE_SIZE, 0.1, 8.4 * TILE_SIZE);
+      const sDeck = new THREE.Mesh(
+        this.cachedGeo('reiwa_bridge_deck', () => new THREE.BoxGeometry(2.5, 0.14, 1.85)),
+        whiteMat
+      );
+      sDeck.position.y = 0.15;
+      sDeck.castShadow = true;
+      const archGeo = this.cachedGeo('reiwa_bridge_arch', () => new THREE.TorusGeometry(0.95, 0.06, 8, 20, Math.PI));
+      for (const sx of [-1.18, 1.18]) {
+        const arc = new THREE.Mesh(archGeo, bridgeGlassMat);
+        arc.rotation.y = Math.PI / 2;
+        arc.position.set(sx, 0.2, 0);
+        sBridge.add(arc);
+      }
+      sBridge.add(sDeck);
+      this.rootGroup.add(sBridge);
+
+      // 3D浮遊ホログラム・モニュメント（2基・広場外周上空）
+      const holoGeo = this.cachedGeo('reiwa_holo_oct', () => new THREE.OctahedronGeometry(0.55, 0));
+      const haloGeo = this.cachedGeo('reiwa_holo_halo', () => new THREE.TorusGeometry(0.75, 0.04, 8, 22));
+      for (const sx of [-8.2, 8.2]) {
+        const hm = new THREE.Group();
+        hm.position.set(sx * TILE_SIZE, 2.5, -8.2 * TILE_SIZE);
+        const oct = new THREE.Mesh(holoGeo, cyanGlowMat);
+        const ring = new THREE.Mesh(haloGeo, whiteMat);
+        ring.rotation.x = Math.PI / 3;
+        this.ctx.spinners.push({ obj: oct, axis: 'y', speed: 1.2 }, { obj: ring, axis: 'z', speed: -1.5 });
+        hm.add(oct, ring);
+        this.rootGroup.add(hm);
+      }
+    }
+  }
+
+  /** 3D浮島の立体裏側岩盤（＆令和反重力リング）・周辺海域の3D岩礁を構築 */
+  private buildFloatingIslandUnderbelly(): void {
+    const id = this.era.id;
+    const M = this.era.mapHalfExtentTiles;
+    const halfSpan = (M + 0.35) * TILE_SIZE;
+
+    // 1. 浮島外周の段差3D岩盤クラスター（各辺＋四隅）
+    const keelCoords: Array<{ x: number; z: number; sx: number; sy: number; sz: number }> = [];
+    const steps = 5;
+    for (let i = 0; i < steps; i++) {
+      const t = (i / (steps - 1)) * 2 - 1;
+      const offset = t * halfSpan * 0.84;
+      const depthScale = 1.15 - Math.abs(t) * 0.38;
+      keelCoords.push(
+        { x: offset, z: halfSpan, sx: 2.35, sy: 1.9 * depthScale, sz: 1.65 },
+        { x: offset, z: -halfSpan, sx: 2.35, sy: 1.8 * depthScale, sz: 1.65 },
+        { x: halfSpan, z: offset, sx: 1.65, sy: 1.9 * depthScale, sz: 2.35 },
+        { x: -halfSpan, z: offset, sx: 1.65, sy: 1.8 * depthScale, sz: 2.35 }
+      );
+    }
+
+    const coneGeo = this.cachedGeo('under_keel_cone', () => new THREE.ConeGeometry(0.95, 1.8, 6));
+    const keelColor = id === 'reiwa' ? 0x627c9c : this.getRockColor();
+    const keelMat = this.palette.toon(`under_keel_${id}`, keelColor);
+    const keelInst = new THREE.InstancedMesh(coneGeo, keelMat, keelCoords.length);
+    for (let i = 0; i < keelCoords.length; i++) {
+      const k = keelCoords[i]!;
+      this.dummy.position.set(k.x, -1.15 - k.sy * 0.35, k.z);
+      this.dummy.rotation.set(Math.PI, i * 0.45, 0);
+      this.dummy.scale.set(k.sx, k.sy, k.sz);
+      this.dummy.updateMatrix();
+      keelInst.setMatrixAt(i, this.dummy.matrix);
+    }
+    keelInst.instanceMatrix.needsUpdate = true;
+    this.rootGroup.add(keelInst);
+    this.extraInstancedMeshes.push(keelInst);
+
+    // 2. 令和時代は浮島四隅の反重力スラスター発光リングを追加
+    if (id === 'reiwa') {
+      const thrusterGeo = this.cachedGeo('reiwa_thruster_torus', () => {
+        const g = new THREE.TorusGeometry(1.15, 0.14, 8, 22);
+        g.rotateX(Math.PI / 2);
+        return g;
+      });
+      const thrusterMat = this.palette.basic('reiwa_thruster_glow', { color: 0x3ef2ff });
+      const thrInst = new THREE.InstancedMesh(thrusterGeo, thrusterMat, 4);
+      const corners: readonly [number, number][] = [
+        [-halfSpan * 0.72, -halfSpan * 0.72],
+        [halfSpan * 0.72, -halfSpan * 0.72],
+        [-halfSpan * 0.72, halfSpan * 0.72],
+        [halfSpan * 0.72, halfSpan * 0.72],
+      ];
+      for (let i = 0; i < corners.length; i++) {
+        const [cx, cz] = corners[i]!;
+        this.dummy.position.set(cx, -1.05, cz);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.setScalar(1.0);
+        this.dummy.updateMatrix();
+        thrInst.setMatrixAt(i, this.dummy.matrix);
+      }
+      thrInst.instanceMatrix.needsUpdate = true;
+      this.rootGroup.add(thrInst);
+      this.extraInstancedMeshes.push(thrInst);
+    }
+
+    // 3. 海面に突き出す立体3D岩礁（8基・奥行き視差強化）
+    const reefGeo = this.cachedGeo('sea_reef_cone', () => new THREE.CylinderGeometry(0.32, 0.88, 1.3, 6));
+    const reefMat = this.palette.toon(`sea_reef_${id}`, id === 'reiwa' ? 0x94b8dc : this.getRockColor());
+    const reefCount = 8;
+    const reefInst = new THREE.InstancedMesh(reefGeo, reefMat, reefCount);
+    const rDist = (M + 1.85) * TILE_SIZE;
+    for (let i = 0; i < reefCount; i++) {
+      const theta = (i / reefCount) * Math.PI * 2 + 0.52;
+      const dist = rDist + (i % 2) * 1.9;
+      this.dummy.position.set(Math.cos(theta) * dist, -0.35, Math.sin(theta) * dist);
+      this.dummy.rotation.set(0.06 * ((i % 3) - 1), i * 1.1, 0);
+      this.dummy.scale.setScalar(0.85 + (i % 3) * 0.28);
+      this.dummy.updateMatrix();
+      reefInst.setMatrixAt(i, this.dummy.matrix);
+    }
+    reefInst.instanceMatrix.needsUpdate = true;
+    this.rootGroup.add(reefInst);
+    this.extraInstancedMeshes.push(reefInst);
+  }
+
+  /** 島上空の3D空間を立体的に漂う光粒・ホタル・ホロ粒子（InstancedMesh 1ドローコール） */
+  private buildVolumetricSpaceParticles(): void {
+    const id = this.era.id;
+    const count = 28;
+    const geo = this.cachedGeo('vol_space_oct', () => new THREE.OctahedronGeometry(0.11, 0));
+    const col =
+      id === 'jomon'
+        ? 0xfff5a8
+        : id === 'edo'
+          ? 0xffd1e8
+          : id === 'meiji'
+            ? 0xffd27a
+            : 0x62f2ff;
+    const mat = this.palette.basic(`vol_space_mat_${id}`, {
+      color: col,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const inst = new THREE.InstancedMesh(geo, mat, count);
+    inst.frustumCulled = false;
+
+    const span = this.era.mapHalfExtentTiles * TILE_SIZE * 0.92;
+    for (let i = 0; i < count; i++) {
+      const rx = (Math.sin(i * 12.9898) * 43758.5453) % 1;
+      const rz = (Math.sin(i * 78.233) * 43758.5453) % 1;
+      const nx = (rx < 0 ? rx + 1 : rx) * 2 - 1;
+      const nz = (rz < 0 ? rz + 1 : rz) * 2 - 1;
+      this.volumetricSeeds.push({
+        x: nx * span,
+        y: 1.0 + (i % 7) * 0.52,
+        z: nz * span,
+        rx: 0.65 + (i % 3) * 0.35,
+        rz: 0.55 + (i % 4) * 0.3,
+        phase: i * 0.85,
+        scale: 0.75 + (i % 4) * 0.22,
+      });
+    }
+    this.volumetricFxMesh = inst;
+    this.rootGroup.add(inst);
+    this.extraInstancedMeshes.push(inst);
+  }
+
+  private updateDistantScenery(elapsedSec: number): void {
+    for (let i = 0; i < this.streetFlameMeshes.length; i++) {
+      const f = this.streetFlameMeshes[i];
+      if (!f) continue;
+      const flicker = 0.85 + Math.sin(elapsedSec * 9.5 + f.phase) * 0.2;
+      f.mesh.scale.set(0.95 + Math.cos(elapsedSec * 7.2 + f.phase) * 0.1, flicker, 1.0);
+      f.mesh.position.y = f.baseY + (flicker - 1) * 0.08;
+    }
+
+    if (this.volumetricFxMesh && this.volumetricSeeds.length > 0) {
+      for (let i = 0; i < this.volumetricSeeds.length; i++) {
+        const s = this.volumetricSeeds[i]!;
+        const t = elapsedSec * 0.7 + s.phase;
+        this.dummy.position.set(
+          s.x + Math.sin(t) * s.rx,
+          s.y + Math.sin(t * 1.4) * 0.35,
+          s.z + Math.cos(t * 0.85) * s.rz
+        );
+        this.dummy.rotation.set(t * 1.5, t * 2.1, t * 0.9);
+        const pulse = s.scale * (0.7 + Math.abs(Math.sin(t * 1.6)) * 0.45);
+        this.dummy.scale.setScalar(pulse);
+        this.dummy.updateMatrix();
+        this.volumetricFxMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.volumetricFxMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    for (let i = 0; i < this.orbitingCrafts.length; i++) {
+      const craft = this.orbitingCrafts[i];
+      if (!craft) continue;
+      const theta = craft.phase + elapsedSec * craft.speed;
+      const cx = Math.cos(theta) * craft.orbitRadius;
+      const cz = Math.sin(theta) * craft.orbitRadius;
+      craft.group.position.set(cx, craft.baseY + Math.sin(elapsedSec * 1.4 + craft.phase) * 0.06, cz);
+      craft.group.rotation.y = craft.speed >= 0 ? -theta : -theta + Math.PI;
+    }
+
+    for (let i = 0; i < this.distantBeaconMeshes.length; i++) {
+      const m = this.distantBeaconMeshes[i];
+      if (!m) continue;
+      const pulse = 0.88 + Math.sin(elapsedSec * 3.2 + i * 1.3) * 0.22;
+      m.scale.setScalar(pulse);
+    }
+
+    if (this.birdFlockMesh) {
+      const rBase = (this.era.mapHalfExtentTiles + 2.5) * TILE_SIZE;
+      for (let b = 0; b < BIRD_COUNT; b++) {
+        const theta = elapsedSec * 0.24 + (b / BIRD_COUNT) * Math.PI * 2;
+        const r = rBase + Math.sin(b * 2.1 + elapsedSec * 0.5) * 2.2;
+        const y = 4.2 + Math.sin(elapsedSec * 1.8 + b) * 0.45;
+        this.dummy.position.set(Math.cos(theta) * r, y, Math.sin(theta) * r);
+        this.dummy.rotation.set(0, -theta, Math.sin(elapsedSec * 7.5 + b) * 0.35);
+        this.dummy.scale.setScalar(1.0);
+        this.dummy.updateMatrix();
+        this.birdFlockMesh.setMatrixAt(b, this.dummy.matrix);
+      }
+      this.birdFlockMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private updateClouds(elapsedSec: number): void {
@@ -877,6 +1806,7 @@ export class IslandWorld {
   /** 外周水面上の「白く光る点線拡張パッド＋鍵＆必要コスト吹き出し」を構築 */
   private buildExpansionPads(): void {
     const dashGeo = this.cachedGeo('pad_dash', () => new THREE.BoxGeometry(0.36, 0.06, 0.09));
+    const beaconGeo = this.cachedGeo('pad_corner_beacon', () => new THREE.BoxGeometry(0.06, 0.72, 0.06));
     const fillGeo = this.cachedGeo('pad_fill', () => {
       const g = new THREE.PlaneGeometry(TILE_SIZE * 0.82, TILE_SIZE * 0.82);
       g.rotateX(-Math.PI / 2);
@@ -886,6 +1816,12 @@ export class IslandWorld {
       color: 0xffffff,
       transparent: true,
       opacity: 0.96,
+    });
+    const beaconMat = this.palette.basic('pad_corner_beacon_mat', {
+      color: this.era.id === 'reiwa' ? 0x62f0ff : 0xffe885,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
     });
 
     for (const plot of this.era.plots) {
@@ -910,6 +1846,11 @@ export class IslandWorld {
 
       const dashRingGroup = new THREE.Group();
       const half = TILE_SIZE * 0.43;
+      for (const [bx, bz] of [[-half, -half], [half, -half], [-half, half], [half, half]] as [number, number][]) {
+        const beacon = new THREE.Mesh(beaconGeo, beaconMat);
+        beacon.position.set(bx, 0.36, bz);
+        dashRingGroup.add(beacon);
+      }
       for (let i = 0; i < 4; i++) {
         const offset = -half + (i + 0.5) * ((half * 2) / 4);
         const top = new THREE.Mesh(dashGeo, whiteDashMat);
@@ -1467,6 +2408,11 @@ export class IslandWorld {
     this.granaryBounceTimer = 0.22;
   }
 
+  /** プレイヤーが背中満タンのときにリサイクル箱を強調表示 */
+  public setRecycleHighlight(playerFull: boolean): void {
+    this.recycleHighlight = playerFull;
+  }
+
   /** 強化テントのアップグレード可能状態に応じて発光リングを強調 */
   public setUpgradeTentAffordable(affordable: boolean): void {
     this.upgradeTentAffordable = affordable;
@@ -1609,6 +2555,32 @@ export class IslandWorld {
         this.upgradeRingMesh.scale.set(pulse, pulse, 1);
       }
     }
+    if (this.recycleRingMesh) {
+      const freq = this.recycleHighlight ? 6.0 : 2.5;
+      const amp = this.recycleHighlight ? 0.12 : 0.04;
+      const pulse = 1 + Math.sin(elapsedSec * freq) * amp;
+      this.recycleRingMesh.scale.set(pulse, pulse, 1);
+      (this.recycleRingMesh.material as THREE.MeshBasicMaterial).opacity = this.recycleHighlight
+        ? 0.72 + Math.sin(elapsedSec * freq) * 0.22
+        : 0.45 + Math.sin(elapsedSec * freq) * 0.1;
+    }
+    if (this.recycleBadgeSprite && this.recycleBadgeMat) {
+      const nearBox =
+        playerPos !== undefined &&
+        (playerPos.x - this.recycleBoxPos.x) ** 2 + (playerPos.z - this.recycleBoxPos.z) ** 2 <=
+          4.8 * 4.8;
+      const show = this.recycleHighlight || nearBox;
+      if (show) {
+        this.recycleBadgeSprite.visible = true;
+        this.recycleBadgeSprite.position.y = 1.55 + Math.sin(elapsedSec * 3.2) * 0.08;
+        this.recycleBadgeMat.opacity = Math.min(1, this.recycleBadgeMat.opacity + dt * 5);
+      } else if (this.recycleBadgeSprite.visible) {
+        this.recycleBadgeMat.opacity = Math.max(0, this.recycleBadgeMat.opacity - dt * 6);
+        if (this.recycleBadgeMat.opacity <= 0.01) {
+          this.recycleBadgeSprite.visible = false;
+        }
+      }
+    }
     if (this.hubGroup) {
       if (this.granaryBounceTimer > 0) {
         this.granaryBounceTimer = Math.max(0, this.granaryBounceTimer - dt);
@@ -1749,8 +2721,9 @@ export class IslandWorld {
       this.waterfallRippleMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 7.5. 外周のふわふわ白い雲のゆったりドリフト
+    // 7.5. 外周のふわふわ白い雲のゆったりドリフト＆遠景船・鳥のアニメーション
     this.updateClouds(elapsedSec);
+    this.updateDistantScenery(elapsedSec);
 
     // 8. 領地解放バーストパーティクル
     for (let i = 0; i < this.burstPool.length; i++) {
@@ -1791,12 +2764,25 @@ export class IslandWorld {
       im.dispose();
     }
     this.starterBaseInstancedMeshes.length = 0;
+    for (const im of this.extraInstancedMeshes) {
+      im.dispose();
+    }
+    this.extraInstancedMeshes.length = 0;
+    this.streetFlameMeshes.length = 0;
+    this.volumetricSeeds.length = 0;
+    this.volumetricFxMesh = null;
     this.ambientFxMesh.dispose();
     this.waterfallDropsMesh.dispose();
     this.waterfallFoamMesh.dispose();
     this.waterfallRippleMesh.dispose();
     this.cloudMesh.dispose();
     this.burstParticlesMesh.dispose();
+    if (this.birdFlockMesh) {
+      this.birdFlockMesh.dispose();
+      this.birdFlockMesh = null;
+    }
+    this.orbitingCrafts.length = 0;
+    this.distantBeaconMeshes.length = 0;
     this.rootGroup.clear();
   }
 }

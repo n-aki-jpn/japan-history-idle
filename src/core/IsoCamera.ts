@@ -10,18 +10,25 @@ import * as THREE from 'three';
 export class IsoCameraController {
   public readonly camera: THREE.OrthographicCamera;
 
-  // カメラ基準オフセット（北東・南東を見通しやすい王道アイソメ角度）
+  // カメラ基準オフセット（方位角 45度から90度ずつ3Dオービット回転可能）
+  private readonly orbitRadius = Math.hypot(18, 18);
+  private readonly baseHeight = 18.5;
+  private targetAzimuth = Math.PI * 0.25;
+  private currentAzimuth = Math.PI * 0.25;
+  private smoothedHeight = 18.5;
   private readonly viewOffset = new THREE.Vector3(18, 18.5, 18);
   private readonly currentLookAt = new THREE.Vector3(0, 0, 0);
   private readonly desiredLookAt = new THREE.Vector3(0, 0, 0);
 
-  // 9:16 縦画面で初期3×3浮島＋外周パッドが気持ちよく収まる基準フラスタム半幅
-  private readonly baseHalfHeight = 8.4;
+  // 9:16 縦画面で広い浮島・周囲の海と離島・施設群が気持ちよく収まる基準フラスタム半幅
+  private readonly baseHalfHeight = 10.6;
 
   private eraBaseZoom = 1.0;
-  private territoryZoomFactor = 1.0; // 領地拡大に応じて縮小（1.0 -> 0.82...）
-  private userZoomMultiplier = 1.0;  // ピンチ／手動ズーム補正（0.45 〜 1.65）
+  private territoryZoomFactor = 1.0; // 領地拡大に応じて縮小（1.0 -> 0.68...）
+  private userZoomMultiplier = 1.0;  // ピンチ／手動ズーム補正（0.38 〜 1.65）
   private smoothedZoom = 1.0;
+  private overviewMode = false;
+  private overviewZoom = 0.48;
 
   // 画面シェイク用オフセット（拡張完了などの手触り演出）
   private shakeTimer = 0;
@@ -34,7 +41,7 @@ export class IsoCameraController {
       this.baseHalfHeight,
       -this.baseHalfHeight,
       0.5,
-      180
+      240
     );
     this.camera.position.copy(this.viewOffset);
     this.camera.lookAt(this.currentLookAt);
@@ -47,8 +54,8 @@ export class IsoCameraController {
     const safeH = Math.max(1, height);
     const aspect = width / safeH;
 
-    // 極端に細長い画面でも最低横幅 9.2 ワールド単位を確保する
-    const minHalfWidth = 4.65;
+    // 極端に細長い画面でも最低横幅 11.9 ワールド単位を確保する
+    const minHalfWidth = 5.95;
     let halfH = this.baseHalfHeight;
     let halfW = halfH * aspect;
     if (halfW < minHalfWidth) {
@@ -71,16 +78,58 @@ export class IsoCameraController {
     baseGridDist = 1.4
   ): void {
     this.eraBaseZoom = eraBaseZoom;
-    // プレイヤー周辺を見やすく保つため、広大なマップでも引きすぎない下限（0.82）を設定
-    const countPenalty = unlockedPlotCount * 0.012;
-    const radiusPenalty = Math.max(0, maxGridDist - baseGridDist) * 0.025;
-    this.territoryZoomFactor = THREE.MathUtils.clamp(1.0 - countPenalty - radiusPenalty, 0.82, 1.0);
+    // 広い島と拡張先・周辺風景を見渡せるよう段階的にズームアウト（下限 0.68）
+    const countPenalty = unlockedPlotCount * 0.016;
+    const radiusPenalty = Math.max(0, maxGridDist - baseGridDist) * 0.032;
+    this.territoryZoomFactor = THREE.MathUtils.clamp(1.0 - countPenalty - radiusPenalty, 0.68, 1.0);
+  }
+
+  /** 時代ごとの全景モード（鳥瞰パノラマ）ズーム倍率を設定 */
+  public setOverviewZoomForEra(mapHalfExtentTiles: number): void {
+    this.overviewZoom = THREE.MathUtils.clamp(2.65 / Math.max(5.5, mapHalfExtentTiles), 0.30, 0.44);
+  }
+
+  /** 鳥瞰全景モードを切り替え */
+  public toggleOverviewMode(): boolean {
+    this.overviewMode = !this.overviewMode;
+    return this.overviewMode;
+  }
+
+  /** 鳥瞰全景モードを明示設定 */
+  public setOverviewMode(enabled: boolean): void {
+    this.overviewMode = enabled;
+  }
+
+  /** 鳥瞰全景モードが有効か */
+  public isOverviewMode(): boolean {
+    return this.overviewMode;
+  }
+
+  /** 3Dカメラを反時計回りに90度滑らか回転 */
+  public rotate90(): void {
+    this.targetAzimuth += Math.PI * 0.5;
+  }
+
+  /** 現在のカメラ方位角（ラジアン）を取得 */
+  public getCurrentAzimuth(): number {
+    return this.currentAzimuth;
+  }
+
+  /** カメラ方位角を初期45度へ戻す */
+  public resetAzimuth(): void {
+    this.targetAzimuth = Math.PI * 0.25;
+    this.currentAzimuth = Math.PI * 0.25;
   }
 
   /** 時代初期化やリセット時に指定座標へカメラを即座にスナップ */
   public snapTo(x: number, z: number): void {
     this.desiredLookAt.set(x, 0, z);
     this.currentLookAt.copy(this.desiredLookAt);
+    this.viewOffset.set(
+      Math.sin(this.currentAzimuth) * this.orbitRadius,
+      this.smoothedHeight,
+      Math.cos(this.currentAzimuth) * this.orbitRadius
+    );
     this.camera.position.set(
       this.currentLookAt.x + this.viewOffset.x,
       this.currentLookAt.y + this.viewOffset.y,
@@ -91,9 +140,12 @@ export class IsoCameraController {
 
   /** ユーザーによるピンチ／ホイール補助ズーム倍率変更 */
   public applyUserZoomDelta(scaleFactor: number): void {
+    if (this.overviewMode) {
+      this.overviewMode = false;
+    }
     this.userZoomMultiplier = THREE.MathUtils.clamp(
       this.userZoomMultiplier * scaleFactor,
-      0.45,
+      0.38,
       1.65
     );
   }
@@ -111,17 +163,33 @@ export class IsoCameraController {
 
   /** 毎フレーム更新（ゼロアロケーション） */
   public update(dt: number, targetPosition: THREE.Vector3): void {
-    // 広い浮島でもプレイヤーを1:1でしっかり追従する
-    this.desiredLookAt.set(
-      targetPosition.x,
-      0,
-      targetPosition.z
-    );
+    // パノラマ全景モード時は島の中心を見渡す
+    if (this.overviewMode) {
+      this.desiredLookAt.set(0, 0, 0);
+    } else {
+      this.desiredLookAt.set(
+        targetPosition.x,
+        0,
+        targetPosition.z
+      );
+    }
 
     const followLerp = 1 - Math.exp(-6.8 * dt);
     this.currentLookAt.lerp(this.desiredLookAt, followLerp);
 
-    const targetZoom = this.eraBaseZoom * this.territoryZoomFactor * this.userZoomMultiplier;
+    const orbitLerp = 1 - Math.exp(-7.5 * dt);
+    this.currentAzimuth = THREE.MathUtils.lerp(this.currentAzimuth, this.targetAzimuth, orbitLerp);
+    const targetHeight = this.overviewMode ? 21.5 : this.baseHeight;
+    this.smoothedHeight = THREE.MathUtils.lerp(this.smoothedHeight, targetHeight, orbitLerp);
+    this.viewOffset.set(
+      Math.sin(this.currentAzimuth) * this.orbitRadius,
+      this.smoothedHeight,
+      Math.cos(this.currentAzimuth) * this.orbitRadius
+    );
+
+    const targetZoom = this.overviewMode
+      ? this.overviewZoom
+      : this.eraBaseZoom * this.territoryZoomFactor * this.userZoomMultiplier;
     const zoomLerp = 1 - Math.exp(-3.8 * dt);
     if (Math.abs(this.smoothedZoom - targetZoom) > 0.0005) {
       this.smoothedZoom = THREE.MathUtils.lerp(this.smoothedZoom, targetZoom, zoomLerp);

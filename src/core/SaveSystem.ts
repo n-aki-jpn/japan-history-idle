@@ -10,6 +10,11 @@ export interface ExtendedSaveData extends SaveData {
   hapticsEnabled: boolean;
   playerGatherPowerLevel: number;
   staffAbilityLevel: number;
+  microMissionIndex?: number;
+  microMissionStreak?: number;
+  selectedPolicyIds?: string[];
+  pendingPolicyPicks?: number;
+  rareDefeatedCount?: number;
   plotRemainingMaterials?: Record<string, Record<string, number>>;
   stationStates?: Record<string, { input: number; output: number; secondaryInput?: number }>;
   playerCarriedItems?: ItemId[];
@@ -173,6 +178,20 @@ export class SaveSystem {
       const stationStates = sanitizeStationStates(parsed.stationStates);
       const playerCarriedItems = sanitizeItemIdArray(parsed.playerCarriedItems);
 
+      const microMissionIndex = isFiniteNonNegativeNumber(parsed.microMissionIndex)
+        ? Math.floor(parsed.microMissionIndex)
+        : undefined;
+      const microMissionStreak = isFiniteNonNegativeNumber(parsed.microMissionStreak)
+        ? Math.floor(parsed.microMissionStreak)
+        : undefined;
+      const selectedPolicyIds = sanitizeStringArray(parsed.selectedPolicyIds) ?? undefined;
+      const pendingPolicyPicks = isFiniteNonNegativeNumber(parsed.pendingPolicyPicks)
+        ? Math.floor(parsed.pendingPolicyPicks)
+        : undefined;
+      const rareDefeatedCount = isFiniteNonNegativeNumber(parsed.rareDefeatedCount)
+        ? Math.floor(parsed.rareDefeatedCount)
+        : undefined;
+
       return {
         currentEraIndex: eraIdx,
         currency,
@@ -190,6 +209,11 @@ export class SaveSystem {
         highestEraIndex,
         soundEnabled,
         hapticsEnabled,
+        ...(microMissionIndex !== undefined ? { microMissionIndex } : {}),
+        ...(microMissionStreak !== undefined ? { microMissionStreak } : {}),
+        ...(selectedPolicyIds !== undefined ? { selectedPolicyIds } : {}),
+        ...(pendingPolicyPicks !== undefined ? { pendingPolicyPicks } : {}),
+        ...(rareDefeatedCount !== undefined ? { rareDefeatedCount } : {}),
         ...(plotRemainingMaterials !== undefined ? { plotRemainingMaterials } : {}),
         ...(stationStates !== undefined ? { stationStates } : {}),
         ...(playerCarriedItems !== undefined ? { playerCarriedItems } : {}),

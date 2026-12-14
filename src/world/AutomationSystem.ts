@@ -194,6 +194,9 @@ export class AutomationSystem {
   private staffAbilityLevel = 1;
   private staffSpeedMult = 1;
   private staffCarryMax = 3;
+  private policyStaffSpeedMult = 1;
+  private policyExtraStaffCarry = 0;
+  private policyAutomationSpeedMult = 1;
   private wallEfficiencyMult = 1.0;
   private feverMult = 1.0;
   private isWallBlocked: ((x: number, z: number) => boolean) | null = null;
@@ -1072,6 +1075,7 @@ export class AutomationSystem {
       }
     }
     this.world.regrowMult = b.harvestRegrowMult;
+    b.automationSpeedMult *= this.policyAutomationSpeedMult;
 
     this.workerCount = 0;
     this.droneCount = 0;
@@ -1115,8 +1119,21 @@ export class AutomationSystem {
   /** スタッフ強化レベルを反映（全NPC・ドローンの移動/作業速度・運搬容量をスケーリング） */
   public setStaffUpgradeLevel(level: number): void {
     this.staffAbilityLevel = Math.max(1, Math.floor(level));
-    this.staffSpeedMult = getStaffSpeedMult(this.staffAbilityLevel);
-    this.staffCarryMax = getStaffCarryCapacity(this.staffAbilityLevel);
+    this.staffSpeedMult = getStaffSpeedMult(this.staffAbilityLevel) * this.policyStaffSpeedMult;
+    this.staffCarryMax = Math.min(36, getStaffCarryCapacity(this.staffAbilityLevel) + this.policyExtraStaffCarry);
+  }
+
+  /** 歴史のひらめきカードによるスタッフ速度・運搬数・施設自動化速度ボーナスを反映 */
+  public setPolicyBonuses(opts: {
+    staffSpeedMult: number;
+    extraStaffCarry: number;
+    automationSpeedMult: number;
+  }): void {
+    this.policyStaffSpeedMult = Math.max(0.5, opts.staffSpeedMult);
+    this.policyExtraStaffCarry = Math.max(0, Math.floor(opts.extraStaffCarry));
+    this.policyAutomationSpeedMult = Math.max(0.5, opts.automationSpeedMult);
+    this.staffSpeedMult = getStaffSpeedMult(this.staffAbilityLevel) * this.policyStaffSpeedMult;
+    this.staffCarryMax = Math.min(36, getStaffCarryCapacity(this.staffAbilityLevel) + this.policyExtraStaffCarry);
   }
 
   /** 現在のスタッフ実効ステータス（速度倍率・運搬容量）を返す */

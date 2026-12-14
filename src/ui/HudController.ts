@@ -1,5 +1,17 @@
 import type { EraConfig } from '../types/game';
 import type { ManagerBadge } from '../world/AutomationSystem';
+import {
+  ICON_DASH_SVG,
+  ICON_FOLLOW_SVG,
+  ICON_MINUS_SVG,
+  ICON_OVERVIEW_SVG,
+  ICON_PLUS_SVG,
+  ICON_QUEST_SVG,
+  ICON_ROTATE_3D_SVG,
+  ICON_UPGRADE_SVG,
+  getCarryBagSvg,
+  getEraCurrencySvg,
+} from './GameIcons';
 
 export interface UpgradeRowData {
   id: string;
@@ -12,6 +24,20 @@ export interface UpgradeRowData {
   cost: number;
 }
 
+type UpgradeFilter = 'all' | 'player' | 'facility';
+
+function formatCompactQuestText(msg: string): string {
+  const clean = msg.replace(/\s+/g, ' ').trim();
+  if (clean.length <= 18) return clean;
+  return `${clean.slice(0, 17)}…`;
+}
+
+function formatIncomeRate(rate: number): string {
+  if (rate >= 1000) return `+${(rate / 1000).toFixed(1)}K/s`;
+  if (rate >= 10) return `+${Math.round(rate)}/s`;
+  return `+${rate.toFixed(1)}/s`;
+}
+
 /**
  * 9:16 縦画面セーフエリア対応 HUD ＋ アップグレードモーダル管理
  * - 値が変化した項目のみDOM更新し、60fpsのレイアウト負担を抑える
@@ -21,13 +47,19 @@ export class HudController {
   private readonly currencyPill = document.getElementById('currency-pill')!;
   private readonly currencyIcon = document.getElementById('currency-icon')!;
   private readonly currencyLabel = document.getElementById('currency-label')!;
+  private readonly currencyRate = document.getElementById('currency-rate') as HTMLElement | null;
   private readonly currencyValue = document.getElementById('currency-value')!;
   private readonly currencyUnit = document.getElementById('currency-unit')!;
 
-  private readonly carryPill = document.getElementById('carry-pill')!;
+  private readonly carryPill = document.getElementById('carry-pill') as HTMLButtonElement;
   private readonly carryIcon = document.getElementById('carry-icon')!;
   private readonly carryValue = document.getElementById('carry-value')!;
   private readonly carryMaxBadge = document.getElementById('carry-max-badge')!;
+  private readonly carryMiniFill = document.getElementById('carry-mini-fill') as HTMLElement | null;
+  private readonly carryRecycleBar = document.getElementById('carry-recycle-bar') as HTMLElement | null;
+  private readonly carryRecycleSummary = document.getElementById('carry-recycle-summary') as HTMLElement | null;
+  private readonly carryRecycleConfirm = document.getElementById('carry-recycle-confirm') as HTMLButtonElement | null;
+  private readonly carryRecycleCancel = document.getElementById('carry-recycle-cancel') as HTMLButtonElement | null;
 
   private readonly eraLevel = document.getElementById('era-level')!;
   private readonly eraName = document.getElementById('era-name')!;
@@ -35,38 +67,94 @@ export class HudController {
   private readonly eraProgressText = document.getElementById('era-progress-text')!;
 
   private readonly buffBadgesEl = document.getElementById('buff-badges')!;
+  private readonly weatherChip = document.getElementById('weather-chip') as HTMLElement | null;
   private readonly aiAutoBtn = document.getElementById('ai-auto-btn') as HTMLButtonElement;
   private readonly evolveEraBtn = document.getElementById('evolve-era-btn') as HTMLButtonElement;
   private readonly eraFlashEl = document.getElementById('era-flash')!;
+  private readonly rushVignetteEl = document.getElementById('rush-vignette') as HTMLElement | null;
+
+  private readonly questMiniRow = document.getElementById('quest-mini-row') as HTMLElement | null;
+  private readonly questMiniChip = document.getElementById('quest-mini-chip') as HTMLButtonElement | null;
+  private readonly questMiniFill = document.getElementById('quest-mini-fill') as HTMLElement | null;
+  private readonly questMiniHide = document.getElementById('quest-mini-hide') as HTMLButtonElement | null;
+  private readonly questMiniText = document.getElementById('quest-mini-text') as HTMLElement | null;
+  private readonly questMiniReward = document.getElementById('quest-mini-reward') as HTMLElement | null;
+
+  private readonly comboRushHud = document.getElementById('combo-rush-hud') as HTMLElement | null;
+  private readonly comboCountText = document.getElementById('combo-count-text') as HTMLElement | null;
+  private readonly comboTierBadge = document.getElementById('combo-tier-badge') as HTMLElement | null;
+  private readonly rushStatusText = document.getElementById('rush-status-text') as HTMLElement | null;
+  private readonly comboRushFill = document.getElementById('combo-rush-fill') as HTMLElement | null;
 
   private readonly upgradeButton = document.getElementById('upgrade-button') as HTMLButtonElement;
+  private readonly upgradeFabIcon = document.getElementById('upgrade-fab-icon') as HTMLElement | null;
   private readonly upgradeHint = document.getElementById('upgrade-hint')!;
   private readonly upgradeDot = document.getElementById('upgrade-dot')!;
+  private readonly dashButton = document.getElementById('dash-button') as HTMLButtonElement | null;
+  private readonly dashFabIcon = document.getElementById('dash-fab-icon') as HTMLElement | null;
+  private readonly dashCdOverlay = document.getElementById('dash-cd-overlay') as HTMLElement | null;
+  private readonly dashCdText = document.getElementById('dash-cd-text') as HTMLElement | null;
+  private readonly dashLabel = document.getElementById('dash-label') as HTMLElement | null;
   private readonly questButton = document.getElementById('quest-button') as HTMLButtonElement;
+  private readonly questFabIcon = document.getElementById('quest-fab-icon') as HTMLElement | null;
   private readonly questText = document.getElementById('quest-text')!;
 
   private readonly triviaToast = document.getElementById('trivia-toast')!;
   private readonly triviaToastText = document.getElementById('trivia-toast-text')!;
+  private readonly triviaCloseBtn = document.getElementById('trivia-close-btn') as HTMLButtonElement | null;
 
   private readonly upgradeModal = document.getElementById('upgrade-modal') as HTMLDialogElement;
   private readonly upgradeClose = document.getElementById('upgrade-close') as HTMLButtonElement;
   private readonly upgradeCurrencyEl = document.getElementById('upgrade-currency')!;
   private readonly upgradeListEl = document.getElementById('upgrade-list')!;
+  private readonly overviewBtn = document.getElementById('overview-btn') as HTMLButtonElement | null;
+  private readonly rotateCamBtn = document.getElementById('rotate-cam-btn') as HTMLButtonElement | null;
   private readonly zoomInBtn = document.getElementById('zoom-in-btn') as HTMLButtonElement | null;
   private readonly zoomOutBtn = document.getElementById('zoom-out-btn') as HTMLButtonElement | null;
+  private readonly upgradeFilterTabs = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('.upgrade-tab-btn[data-filter]')
+  );
 
   private lastCurrency = -1;
+  private targetCurrency = 0;
+  private displayedCurrency = 0;
+  private lastRenderedCurrency = -1;
+  private lastIncomeText = '';
   private lastCarry = -1;
   private lastMaxCarry = -1;
+  private carryRecycleOpen = false;
+  private lastRecycleBarText = '';
+  private lastRecycleBtnText = '';
   private lastUnlockedCount = -1;
   private lastEraIndex = -1;
   private lastQuest = '';
+  private lastMissionText = '';
+  private lastMissionReward = '';
+  private lastMissionPct = -1;
+  private lastMissionCleared = false;
+  private lastComboRushVisible = false;
+  private lastComboCount = -1;
+  private lastComboLine = '';
+  private lastTierLine = '';
+  private lastRushLine = '';
+  private lastRushPct = -1;
+  private lastRushActive = false;
+  private comboPopTimer: number | null = null;
   private lastBuffKey = '';
+  private lastWeatherKey = '';
+  private lastDashReady: boolean | null = null;
+  private lastDashActive: boolean | null = null;
+  private lastDashDeg = -1;
+  private lastDashText = '';
   private lastAiVisible: boolean | null = null;
   private lastAiOn: boolean | null = null;
   private lastEvolveText = '';
   private lastAffordableCount = -1;
   private lastStructureKey = '';
+  private activeUpgradeFilter: UpgradeFilter = 'all';
+  private latestRows: UpgradeRowData[] = [];
+  private currentEraId: EraConfig['id'] = 'jomon';
+  private hasCustomCarryItem = false;
 
   private currencyPopTimer: number | null = null;
   private carryPopTimer: number | null = null;
@@ -90,10 +178,23 @@ export class HudController {
     onToggleAiAuto: () => void;
     onEvolveEra: () => void;
     onQuestTap: () => void;
+    onDashTap?: () => void;
+    onRecycleCarry?: () => void;
+    onToggleOverview?: () => void;
+    onRotateCamera?: () => void;
     onZoomIn?: () => void;
     onZoomOut?: () => void;
   }) {
     this.onPurchaseUpgrade = callbacks.onPurchaseUpgrade;
+
+    // カスタムSVGゲームアイコンを設定
+    if (this.upgradeFabIcon) this.upgradeFabIcon.innerHTML = ICON_UPGRADE_SVG;
+    if (this.questFabIcon) this.questFabIcon.innerHTML = ICON_QUEST_SVG;
+    if (this.dashFabIcon) this.dashFabIcon.innerHTML = ICON_DASH_SVG;
+    if (this.zoomInBtn) this.zoomInBtn.innerHTML = ICON_PLUS_SVG;
+    if (this.zoomOutBtn) this.zoomOutBtn.innerHTML = ICON_MINUS_SVG;
+    if (this.overviewBtn) this.overviewBtn.innerHTML = ICON_OVERVIEW_SVG;
+    if (this.rotateCamBtn) this.rotateCamBtn.innerHTML = ICON_ROTATE_3D_SVG;
 
     this.upgradeButton.addEventListener('click', () => {
       callbacks.onOpenUpgrade();
@@ -101,14 +202,48 @@ export class HudController {
     this.upgradeClose.addEventListener('click', () => {
       this.closeUpgradeModal();
     });
-    this.upgradeModal.addEventListener('click', (ev) => {
-      if (ev.target === this.upgradeModal) {
-        this.closeUpgradeModal();
-      }
-    });
+
+    // native <dialog closedby="any"> のフォールバック（未対応ブラウザでのみポインター座標判定でライトディスミス）
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      let pressedOutside = false;
+      const isOutside = (ev: PointerEvent): boolean => {
+        const rect = this.upgradeModal.getBoundingClientRect();
+        return ev.clientX < rect.left || ev.clientX > rect.right || ev.clientY < rect.top || ev.clientY > rect.bottom;
+      };
+      this.upgradeModal.addEventListener('pointerdown', (ev) => {
+        pressedOutside = isOutside(ev);
+      });
+      this.upgradeModal.addEventListener('pointerup', (ev) => {
+        if (pressedOutside && isOutside(ev)) {
+          this.closeUpgradeModal();
+        }
+        pressedOutside = false;
+      });
+    }
+
     this.upgradeModal.addEventListener('close', () => {
+      this.upgradeModal.returnValue = '';
       callbacks.onCloseUpgrade();
     });
+
+    for (const tabBtn of this.upgradeFilterTabs) {
+      tabBtn.addEventListener('click', () => {
+        const nextFilter = (tabBtn.dataset.filter as UpgradeFilter | undefined) ?? 'all';
+        if (nextFilter === this.activeUpgradeFilter) return;
+        this.activeUpgradeFilter = nextFilter;
+        for (const btn of this.upgradeFilterTabs) {
+          const active = btn.dataset.filter === nextFilter;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-selected', String(active));
+        }
+        if (this.latestRows.length > 0) {
+          this.rebuildUpgradeRows(this.latestRows);
+          for (const entry of this.rowButtons.values()) {
+            entry.btn.disabled = entry.maxed || this.lastCurrency < entry.cost;
+          }
+        }
+      });
+    }
 
     this.upgradeListEl.addEventListener('click', (ev) => {
       const target = ev.target;
@@ -130,6 +265,40 @@ export class HudController {
     this.questButton.addEventListener('click', () => {
       callbacks.onQuestTap();
     });
+    this.dashButton?.addEventListener('click', () => {
+      callbacks.onDashTap?.();
+    });
+    this.questMiniChip?.addEventListener('click', () => {
+      callbacks.onQuestTap();
+    });
+    this.questMiniHide?.addEventListener('click', () => {
+      if (this.questMiniRow) {
+        this.questMiniRow.hidden = true;
+      }
+    });
+    this.triviaCloseBtn?.addEventListener('click', () => {
+      this.dismissActiveTriviaToast();
+    });
+    this.carryPill.addEventListener('click', () => {
+      if (this.lastCarry <= 0) {
+        this.setCarryRecycleOpen(false);
+        return;
+      }
+      this.setCarryRecycleOpen(!this.carryRecycleOpen);
+    });
+    this.carryRecycleConfirm?.addEventListener('click', () => {
+      this.setCarryRecycleOpen(false);
+      callbacks.onRecycleCarry?.();
+    });
+    this.carryRecycleCancel?.addEventListener('click', () => {
+      this.setCarryRecycleOpen(false);
+    });
+    this.overviewBtn?.addEventListener('click', () => {
+      callbacks.onToggleOverview?.();
+    });
+    this.rotateCamBtn?.addEventListener('click', () => {
+      callbacks.onRotateCamera?.();
+    });
     this.zoomInBtn?.addEventListener('click', () => {
       callbacks.onZoomIn?.();
     });
@@ -138,24 +307,59 @@ export class HudController {
     });
   }
 
+  public setOverviewActive(active: boolean): void {
+    if (!this.overviewBtn) return;
+    this.overviewBtn.classList.toggle('is-active', active);
+    this.overviewBtn.setAttribute('aria-pressed', String(active));
+    this.overviewBtn.innerHTML = active ? ICON_FOLLOW_SVG : ICON_OVERVIEW_SVG;
+    this.overviewBtn.setAttribute('aria-label', active ? 'プレイヤー視点に戻る' : '島全体を見渡す');
+  }
+
+  private setCarryRecycleOpen(open: boolean): void {
+    this.carryRecycleOpen = open;
+    this.carryPill.setAttribute('aria-expanded', String(open));
+    if (this.carryRecycleBar) {
+      this.carryRecycleBar.hidden = !open;
+    }
+  }
+
   public applyEraTheme(era: EraConfig): void {
     document.getElementById('game-root')?.setAttribute('data-era', era.id);
 
+    this.currentEraId = era.id;
     this.currentCurrencyIcon = era.currencyIcon;
     this.currentCurrencyUnit = era.currencyUnit;
     this.defaultResourceIcon = era.resourceIcon;
     this.lastCarryIcon = era.resourceIcon;
+    this.hasCustomCarryItem = false;
 
-    this.currencyIcon.textContent = era.currencyIcon;
+    this.currencyIcon.innerHTML = getEraCurrencySvg(era.id);
     this.currencyLabel.textContent = era.currencyName;
     this.currencyUnit.textContent = era.currencyUnit;
-    this.carryIcon.textContent = era.resourceIcon;
+    this.carryIcon.innerHTML = getCarryBagSvg(era.id);
     this.eraName.textContent = era.shortName;
+    if (this.dashLabel) {
+      this.dashLabel.textContent =
+        era.id === 'edo'
+          ? '瞬歩'
+          : era.id === 'meiji'
+            ? '蒸気'
+            : era.id === 'reiwa'
+              ? 'ワープ'
+              : '疾風';
+    }
 
     // 時代変更時に進捗表示を強制再同期
+    this.setCarryRecycleOpen(false);
+    this.targetCurrency = 0;
+    this.displayedCurrency = 0;
+    this.lastRenderedCurrency = -1;
     this.lastUnlockedCount = -1;
     this.lastEraIndex = era.index;
     this.lastStructureKey = '';
+    if (this.questMiniRow) {
+      this.questMiniRow.hidden = false;
+    }
 
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) {
@@ -190,6 +394,7 @@ export class HudController {
   public syncUpgradeModal(rows: UpgradeRowData[], structureKey: string, currency: number, force = false): void {
     if (!force && !this.upgradeModal.open) return;
 
+    this.latestRows = rows;
     this.upgradeCurrencyEl.textContent = `所持：${this.currentCurrencyIcon} ${currency.toLocaleString('ja-JP')} ${this.currentCurrencyUnit}`;
 
     if (force || structureKey !== this.lastStructureKey) {
@@ -208,6 +413,9 @@ export class HudController {
 
     let currentSection: 'player' | 'facility' | null = null;
     for (const row of rows) {
+      if (this.activeUpgradeFilter !== 'all' && row.section !== this.activeUpgradeFilter) {
+        continue;
+      }
       if (row.section !== currentSection) {
         currentSection = row.section;
         const secTitle = document.createElement('div');
@@ -227,13 +435,23 @@ export class HudController {
       iconEl.textContent = row.icon;
 
       const infoEl = document.createElement('div');
+      infoEl.className = 'upgrade-row-info';
       const titleEl = document.createElement('div');
       titleEl.className = 'upgrade-row-title';
       titleEl.textContent = `${row.title} Lv.${row.level}/${row.maxLevel}`;
       const effectEl = document.createElement('div');
       effectEl.className = 'upgrade-row-effect';
       effectEl.textContent = row.effectText;
-      infoEl.append(titleEl, effectEl);
+
+      const lvlTrack = document.createElement('div');
+      lvlTrack.className = 'upgrade-lvl-track';
+      const lvlFill = document.createElement('div');
+      lvlFill.className = 'upgrade-lvl-fill';
+      const pct = row.maxLevel > 0 ? Math.min(100, Math.round((row.level / row.maxLevel) * 100)) : 0;
+      lvlFill.style.width = `${pct}%`;
+      lvlTrack.appendChild(lvlFill);
+
+      infoEl.append(titleEl, effectEl, lvlTrack);
 
       const buyBtn = document.createElement('button');
       buyBtn.type = 'button';
@@ -254,14 +472,23 @@ export class HudController {
       frag.appendChild(rowEl);
     }
 
+    if (frag.childNodes.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'upgrade-empty-note';
+      empty.textContent = '該当カテゴリの施設をフィールドで解放すると強化できます！';
+      frag.appendChild(empty);
+    }
+
     this.upgradeListEl.replaceChildren(frag);
   }
 
   public updateStats(params: {
     eraIndex: number;
     currency: number;
+    incomePerSec?: number;
     carryCount: number;
     maxCarry: number;
+    carrySalvageEstimate?: number;
     carryIconOverride?: string;
     unlockedCount: number;
     totalPlots: number;
@@ -272,12 +499,42 @@ export class HudController {
     aiEnabled: boolean;
     nextEraName: string | null;
     evolveDecisionTitle?: string | null;
+    microMission?: {
+      text: string;
+      progressRatio: number;
+      rewardText: string;
+      streak: number;
+      justCleared: boolean;
+    };
+    comboRush?: {
+      visible: boolean;
+      comboCount: number;
+      comboMult: number;
+      tierLabel: string;
+      rushCharge: number;
+      rushActive: boolean;
+      rushRemainingSec: number;
+    };
+    dashState?: {
+      ready: boolean;
+      active: boolean;
+      cooldownRemaining: number;
+      cooldownTotal: number;
+    };
+    weather?: {
+      active: boolean;
+      kind: string;
+      badgeText: string;
+      remainingSec: number;
+    };
   }): void {
     const {
       eraIndex,
       currency,
+      incomePerSec = 0,
       carryCount,
       maxCarry,
+      carrySalvageEstimate = 0,
       carryIconOverride,
       unlockedCount,
       totalPlots,
@@ -288,19 +545,47 @@ export class HudController {
       aiEnabled,
       nextEraName,
       evolveDecisionTitle,
+      microMission,
+      comboRush,
+      dashState,
+      weather,
     } = params;
 
+    const wantCustomCarry = Boolean(carryIconOverride);
     const nextCarryIcon = carryIconOverride ?? this.defaultResourceIcon;
-    if (nextCarryIcon !== this.lastCarryIcon) {
+    if (wantCustomCarry !== this.hasCustomCarryItem || (wantCustomCarry && nextCarryIcon !== this.lastCarryIcon)) {
+      this.hasCustomCarryItem = wantCustomCarry;
       this.lastCarryIcon = nextCarryIcon;
-      this.carryIcon.textContent = nextCarryIcon;
+      if (wantCustomCarry) {
+        this.carryIcon.textContent = nextCarryIcon;
+      } else {
+        this.carryIcon.innerHTML = getCarryBagSvg(this.currentEraId);
+      }
     }
 
     if (currency !== this.lastCurrency) {
       const increased = this.lastCurrency >= 0 && currency > this.lastCurrency;
       this.lastCurrency = currency;
-      this.currencyValue.textContent = currency.toLocaleString('ja-JP');
+      this.targetCurrency = currency;
+      if (this.lastRenderedCurrency < 0) {
+        this.displayedCurrency = currency;
+        this.lastRenderedCurrency = currency;
+        this.currencyValue.textContent = currency.toLocaleString('ja-JP');
+      }
       if (increased) this.triggerPillPop(this.currencyPill, 'currency');
+    }
+
+    if (this.currencyRate) {
+      const nextRateText = incomePerSec >= 0.1 ? formatIncomeRate(incomePerSec) : '';
+      if (nextRateText !== this.lastIncomeText) {
+        this.lastIncomeText = nextRateText;
+        if (nextRateText) {
+          this.currencyRate.textContent = nextRateText;
+          this.currencyRate.hidden = false;
+        } else {
+          this.currencyRate.hidden = true;
+        }
+      }
     }
 
     if (carryCount !== this.lastCarry || maxCarry !== this.lastMaxCarry) {
@@ -309,10 +594,32 @@ export class HudController {
       this.lastMaxCarry = maxCarry;
       this.carryValue.textContent = `${carryCount}/${maxCarry}`;
 
+      if (this.carryMiniFill) {
+        const carryPct = maxCarry > 0 ? Math.min(100, Math.round((carryCount / maxCarry) * 100)) : 0;
+        this.carryMiniFill.style.width = `${carryPct}%`;
+      }
+
       const isFull = carryCount >= maxCarry;
       this.carryMaxBadge.hidden = !isFull;
       this.carryPill.classList.toggle('is-full', isFull);
       if (increased) this.triggerPillPop(this.carryPill, 'carry');
+    }
+
+    if (this.carryRecycleOpen) {
+      if (carryCount <= 0) {
+        this.setCarryRecycleOpen(false);
+      } else {
+        const sumText = `🎒 ${carryCount}個を整理`;
+        if (sumText !== this.lastRecycleBarText && this.carryRecycleSummary) {
+          this.lastRecycleBarText = sumText;
+          this.carryRecycleSummary.textContent = sumText;
+        }
+        const btnText = `♻️ +${carrySalvageEstimate.toLocaleString('ja-JP')}${this.currentCurrencyUnit}で空にする`;
+        if (btnText !== this.lastRecycleBtnText && this.carryRecycleConfirm) {
+          this.lastRecycleBtnText = btnText;
+          this.carryRecycleConfirm.textContent = btnText;
+        }
+      }
     }
 
     const ratio = totalPlots > 0 ? Math.min(1, unlockedCount / totalPlots) : 0;
@@ -328,6 +635,80 @@ export class HudController {
     if (questMessage !== this.lastQuest) {
       this.lastQuest = questMessage;
       this.questText.textContent = questMessage;
+      if (!microMission && this.questMiniText) {
+        this.questMiniText.textContent = formatCompactQuestText(questMessage);
+      }
+    }
+
+    // 連続プチミッションチップ更新
+    if (microMission && this.questMiniText) {
+      if (microMission.text !== this.lastMissionText) {
+        this.lastMissionText = microMission.text;
+        this.questMiniText.textContent = microMission.text;
+      }
+      const pct = Math.max(0, Math.min(100, Math.round(microMission.progressRatio * 100)));
+      if (pct !== this.lastMissionPct && this.questMiniFill) {
+        this.lastMissionPct = pct;
+        this.questMiniFill.style.width = `${pct}%`;
+      }
+      if (microMission.rewardText !== this.lastMissionReward && this.questMiniReward) {
+        this.lastMissionReward = microMission.rewardText;
+        if (microMission.rewardText) {
+          this.questMiniReward.textContent = microMission.rewardText;
+          this.questMiniReward.hidden = false;
+        } else {
+          this.questMiniReward.hidden = true;
+        }
+      }
+      if (microMission.justCleared !== this.lastMissionCleared && this.questMiniRow) {
+        this.lastMissionCleared = microMission.justCleared;
+        this.questMiniRow.classList.toggle('is-cleared', microMission.justCleared);
+      }
+    }
+
+    // コンボ＆歴史ラッシュピル＋外周ビネット更新
+    if (comboRush && this.comboRushHud) {
+      if (comboRush.visible !== this.lastComboRushVisible) {
+        this.lastComboRushVisible = comboRush.visible;
+        this.comboRushHud.hidden = !comboRush.visible;
+      }
+      if (comboRush.rushActive !== this.lastRushActive) {
+        this.lastRushActive = comboRush.rushActive;
+        this.comboRushHud.classList.toggle('is-rush', comboRush.rushActive);
+        this.rushVignetteEl?.classList.toggle('is-active', comboRush.rushActive);
+      }
+      if (comboRush.visible) {
+        const comboLine = `🔥 ${comboRush.comboCount} COMBO`;
+        if (comboLine !== this.lastComboLine && this.comboCountText) {
+          this.lastComboLine = comboLine;
+          this.comboCountText.textContent = comboLine;
+        }
+        const totalIncomeMult = comboRush.comboMult * (comboRush.rushActive ? 2 : 1);
+        const multText = `×${totalIncomeMult.toFixed(1)}`;
+        const tierLine = comboRush.tierLabel ? `${comboRush.tierLabel} ${multText}` : multText;
+        if (tierLine !== this.lastTierLine && this.comboTierBadge) {
+          this.lastTierLine = tierLine;
+          this.comboTierBadge.textContent = tierLine;
+        }
+        const rushLine = comboRush.rushActive
+          ? `⚡ ラッシュ ${Math.ceil(comboRush.rushRemainingSec)}s`
+          : `RUSH ${Math.round(comboRush.rushCharge)}%`;
+        if (rushLine !== this.lastRushLine && this.rushStatusText) {
+          this.lastRushLine = rushLine;
+          this.rushStatusText.textContent = rushLine;
+        }
+        const rushPct = Math.max(0, Math.min(100, Math.round(comboRush.rushCharge)));
+        if (rushPct !== this.lastRushPct && this.comboRushFill) {
+          this.lastRushPct = rushPct;
+          this.comboRushFill.style.width = `${rushPct}%`;
+        }
+        if (comboRush.comboCount > this.lastComboCount && this.lastComboCount >= 0) {
+          this.triggerComboPop();
+        }
+        this.lastComboCount = comboRush.comboCount;
+      } else {
+        this.lastComboCount = 0;
+      }
     }
 
     if (affordableUpgrades !== this.lastAffordableCount) {
@@ -336,7 +717,7 @@ export class HudController {
       this.upgradeDot.hidden = !hasAffordable;
       this.upgradeDot.textContent = String(affordableUpgrades);
       this.upgradeButton.classList.toggle('has-affordable', hasAffordable);
-      this.upgradeHint.textContent = hasAffordable ? `強化 ${affordableUpgrades}件` : 'LvUP';
+      this.upgradeHint.textContent = hasAffordable ? `強化 (${affordableUpgrades})` : '強化';
     }
 
     // 偉人バフチップ
@@ -355,6 +736,53 @@ export class HudController {
         frag.appendChild(chip);
       }
       this.buffBadgesEl.replaceChildren(frag);
+    }
+
+    // 天候バフチップ更新
+    if (this.weatherChip) {
+      const nextWeatherKey =
+        weather && weather.active ? `${weather.kind}:${weather.badgeText}:${weather.remainingSec}` : '';
+      if (nextWeatherKey !== this.lastWeatherKey) {
+        this.lastWeatherKey = nextWeatherKey;
+        if (weather && weather.active) {
+          this.weatherChip.textContent = `${weather.badgeText} (${weather.remainingSec}s)`;
+          this.weatherChip.setAttribute('data-weather', weather.kind);
+          this.weatherChip.hidden = false;
+        } else {
+          this.weatherChip.hidden = true;
+          this.weatherChip.removeAttribute('data-weather');
+        }
+      }
+    }
+
+    // 疾風ダッシュボタン＆クールダウン表示更新
+    if (dashState && this.dashButton) {
+      if (dashState.ready !== this.lastDashReady) {
+        this.lastDashReady = dashState.ready;
+        this.dashButton.classList.toggle('is-ready', dashState.ready);
+        this.dashButton.classList.toggle('is-cooling', !dashState.ready);
+        this.dashButton.disabled = !dashState.ready;
+      }
+      if (dashState.active !== this.lastDashActive) {
+        this.lastDashActive = dashState.active;
+        this.dashButton.classList.toggle('is-dashing', dashState.active);
+      }
+      const total = Math.max(0.1, dashState.cooldownTotal);
+      const deg = dashState.ready ? 0 : Math.min(360, Math.round((dashState.cooldownRemaining / total) * 360));
+      if (deg !== this.lastDashDeg && this.dashCdOverlay) {
+        this.lastDashDeg = deg;
+        this.dashCdOverlay.style.setProperty('--dash-cd-deg', `${deg}deg`);
+      }
+      const cdText = dashState.ready ? '' : `${dashState.cooldownRemaining.toFixed(1)}s`;
+      if (cdText !== this.lastDashText && this.dashCdText) {
+        this.lastDashText = cdText;
+        if (cdText) {
+          this.dashCdText.textContent = cdText;
+          this.dashCdText.hidden = false;
+        } else {
+          this.dashCdText.hidden = true;
+        }
+      }
     }
 
     // AI自動経営トグル
@@ -414,14 +842,51 @@ export class HudController {
       window.clearTimeout(this.triviaHideTimer);
     }
     this.triviaHideTimer = window.setTimeout(() => {
-      this.triviaToast.hidden = true;
-      this.triviaHideTimer = null;
-      this.activeTriviaText = null;
-      const next = this.triviaQueue.shift();
-      if (next) {
-        this.presentTriviaToast(next);
+      if (document.activeElement === this.triviaCloseBtn) {
+        this.triviaHideTimer = window.setTimeout(() => this.dismissActiveTriviaToast(), 2000);
+        return;
       }
+      this.dismissActiveTriviaToast();
     }, 4000);
+  }
+
+  private dismissActiveTriviaToast(): void {
+    if (this.triviaHideTimer !== null) {
+      window.clearTimeout(this.triviaHideTimer);
+      this.triviaHideTimer = null;
+    }
+    this.triviaToast.hidden = true;
+    this.activeTriviaText = null;
+    const next = this.triviaQueue.shift();
+    if (next) {
+      this.presentTriviaToast(next);
+    }
+  }
+
+  /** ローリング・オドメーター風に通貨カウンターを滑らかに更新（ゼロ無駄更新） */
+  public tick(dt: number): void {
+    const diff = this.targetCurrency - this.displayedCurrency;
+    if (Math.abs(diff) < 0.4) {
+      this.displayedCurrency = this.targetCurrency;
+    } else {
+      const rate = 1 - Math.exp(-18 * dt);
+      this.displayedCurrency += diff * rate;
+    }
+    const rounded = Math.round(this.displayedCurrency);
+    if (rounded !== this.lastRenderedCurrency) {
+      this.lastRenderedCurrency = rounded;
+      this.currencyValue.textContent = rounded.toLocaleString('ja-JP');
+    }
+  }
+
+  private triggerComboPop(): void {
+    if (!this.comboRushHud) return;
+    this.comboRushHud.classList.add('pop');
+    if (this.comboPopTimer !== null) window.clearTimeout(this.comboPopTimer);
+    this.comboPopTimer = window.setTimeout(() => {
+      this.comboRushHud?.classList.remove('pop');
+      this.comboPopTimer = null;
+    }, 110);
   }
 
   private triggerPillPop(el: HTMLElement, kind: 'currency' | 'carry'): void {

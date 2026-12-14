@@ -268,8 +268,8 @@ export class VirtualJoystick {
     return Math.hypot(p1.x - p0.x, p1.y - p0.y);
   }
 
-  /** 現フレームのアイソメ変換済み入力ベクトルを取得（ゼロアロケーション） */
-  public getVector(): JoystickVector {
+  /** 現フレームのアイソメ変換済み入力ベクトルを取得（ゼロアロケーション・3D視点回転対応） */
+  public getVector(cameraAzimuthRad = Math.PI * 0.25): JoystickVector {
     let nx = 0;
     let ny = 0;
 
@@ -300,9 +300,11 @@ export class VirtualJoystick {
       return this.output;
     }
 
-    // カメラ位置 (+18, +18.5, +18) に対する画面右 (+1, 0, -1)/√2, 画面下 (+1, 0, +1)/√2 への直交射影
-    const worldX = (nx + ny) * Math.SQRT1_2;
-    const worldZ = (-nx + ny) * Math.SQRT1_2;
+    // カメラ方位角（sin(az), cos(az)）に直交射影し、3D回転後も画面上下左右通りに操作可能にする
+    const cosAz = Math.cos(cameraAzimuthRad);
+    const sinAz = Math.sin(cameraAzimuthRad);
+    const worldX = nx * cosAz + ny * sinAz;
+    const worldZ = -nx * sinAz + ny * cosAz;
 
     this.output.worldX = worldX;
     this.output.worldZ = worldZ;
