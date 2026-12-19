@@ -33,7 +33,12 @@ import {
 import { PlayerController } from './entities/Player';
 import { VipVisitor } from './entities/VipVisitor';
 import { VirtualJoystick } from './input/VirtualJoystick';
-import { HudController, type UpgradeRowData } from './ui/HudController';
+import {
+  HudController,
+  type FrontierHudState,
+  type FrontierMissionBannerState,
+  type UpgradeRowData,
+} from './ui/HudController';
 import {
   type ActiveIndicatorSnapshot,
   type GuideTarget,
@@ -41,7 +46,15 @@ import {
 } from './ui/OffscreenIndicator';
 import { EvolutionDramaModal, type DramaStep } from './ui/EvolutionDramaModal';
 import { Phase4UiController } from './ui/Phase4Modals';
-import type { EraConfig, EraId, ItemId } from './types/game';
+import type {
+  EraConfig,
+  EraId,
+  FrontierChestDef,
+  FrontierNodeKind,
+  FrontierSaveState,
+  FrontierZoneConfig,
+  ItemId,
+} from './types/game';
 import {
   AutomationSystem,
   facilityLevelMult,
@@ -51,6 +64,11 @@ import {
 } from './world/AutomationSystem';
 import { CurrencySystem } from './world/CurrencySystem';
 import { Era234FieldSystem, type EraPlayerActionTarget, type EraResourceNode } from './world/Era234FieldSystem';
+import {
+  FrontierSystem,
+  type FrontierHarvestableNodeHit,
+  type FrontierStateSnapshot,
+} from './world/FrontierSystem';
 import { GoldenTreasureSystem } from './world/GoldenTreasureSystem';
 import { IslandWorld, type ExpansionPadRuntime } from './world/IslandWorld';
 import { JomonWildernessSystem, type PlayerActionTarget } from './world/JomonWildernessSystem';
@@ -189,10 +207,20 @@ interface GameDebugBridge {
       remainingCost: number;
       remainingMaterials: Record<string, number>;
     }[];
+    frontier: {
+      clearedZones: number;
+      totalZones: number;
+      activeZoneIndex: number | null;
+      playerCurrentZone: number;
+      currentZoneName: string;
+      activeGatePos: { x: number; z: number } | null;
+      activeBuff: string | null;
+    };
   };
   addCurrency: (amount: number) => void;
   switchEra: (eraIndex: number) => void;
   unlockPlot: (plotId?: string) => string | null;
+  unlockNextFrontierGate: () => string | null;
   triggerWallNow: () => void;
   spawnVipNow: () => void;
   triggerDash: () => boolean;
@@ -267,6 +295,7 @@ class JapanHistoryAutomationGame {
   private rareEncounter: RareEncounterSystem;
   private weatherSystem: WeatherEventSystem;
   private world: IslandWorld;
+  private frontierSystem: FrontierSystem;
   private jomonSystem: JomonWildernessSystem;
   private era234System: Era234FieldSystem;
   private currencySystem: CurrencySystem;
@@ -285,6 +314,7 @@ class JapanHistoryAutomationGame {
   private selectedPolicyIds = new Set<string>();
   private pendingPolicyPicks = 0;
   private rareDefeatedCount = 0;
+  private frontierSaveState: FrontierSaveState = {};
   private policyBuffs: AggregatedPolicyBuffs = computePolicyBuffs(this.selectedPolicyIds);
   private feverRemainingSec = 0;
   private playElapsedSec = 0;
@@ -296,6 +326,9 @@ class JapanHistoryAutomationGame {
   private magnetCooldown = 0;
   private investCooldown = 0;
   private materialInvestCooldown = 0;
+  private frontierGateCurrencyCooldown = 0;
+  private frontierGateMaterialCooldown = 0;
+  private frontierMissionFocusTimer = 0;
   private stationInteractCooldown = 0;
   private jomonSellCooldown = 0;
   private shipmentLoadCooldown = 0;
@@ -320,8 +353,26 @@ class JapanHistoryAutomationGame {
     { id: '', worldX: 0, worldZ: 0, icon: '', label: '', accentColor: '#ffd15c' },
   ];
   private readonly guideTargetsScratch: GuideTarget[] = [];
+  private readonly frontierHudScratch: FrontierHudState = {
+    currentZoneIndex: 0,
+    clearedZones: 0,
+    currentZoneName: '拠点エリア',
+    nextGateLabel: null,
+    activeBuffText: null,
+  };
+  private readonly frontierMissionBannerScratch: FrontierMissionBannerState = {
+    visible: false,
+    zoneName: '',
+    guideName: '',
+    guideLine: '',
+    requirements: [],
+    rewardText: '',
+    readyToClear: false,
+  };
   private readonly checkWallBlocked = (x: number, z: number): boolean =>
     this.wallSystem.isBlockingWorkerAt(x, z);
+  private readonly checkFrontierWalkable = (wx: number, wz: number): boolean =>
+    this.frontierSystem.isPointWalkable(wx, wz);
 
   constructor() {
     const canvasEl = document.getElementById('game-canvas');
@@ -462,6 +513,19 @@ class JapanHistoryAutomationGame {
         this.juice.haptic('light');
         this.isoCamera.applyUserZoomDelta(0.84);
         this.hud.setOverviewActive(false);
+      },
+      onFrontierRouteTap: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.frontierMissionFocusTimer = 7.0;
+        const gatePos = this.frontierSystem.getActiveGateWorldPos();
+        if (!gatePos) {
+          this.hud.showTriviaToast('🏆 この時代の全フロンティア区画を開拓済みです！');
+        }
+      },
+      onDebugUnlockFrontier: () => {
+        this.juice.unlockAudio();
+        this.debugUnlockNextFrontierGate(true);
       },
     });
 
@@ -697,6 +761,9 @@ class JapanHistoryAutomationGame {
       if (typeof saved.rareDefeatedCount === 'number') {
         this.rareDefeatedCount = Math.max(0, saved.rareDefeatedCount);
       }
+      if (saved.frontier) {
+        this.frontierSaveState = saved.frontier;
+      }
     }
 
     // 初期時代（またはセーブ復元先時代）のワールド構築
@@ -718,6 +785,8 @@ class JapanHistoryAutomationGame {
       this.assetManager
     );
     this.world = new IslandWorld(era, this.palette, this.assetManager);
+    this.frontierSystem = new FrontierSystem(era, this.palette);
+    this.world.setExtraWalkableCheck(this.checkFrontierWalkable);
     this.jomonSystem = new JomonWildernessSystem(era, this.palette, this.assetManager);
     this.era234System = new Era234FieldSystem(era, this.palette, this.assetManager);
     const towerCoords = this.getCurrencyTowerCoords(era);
@@ -761,6 +830,7 @@ class JapanHistoryAutomationGame {
         this.wallSystem.activateWall();
         this.dramaModal.showWallBanner(era);
       }
+      this.frontierSystem.restoreSaveState(this.frontierSaveState);
       this.automation.computeBuffs();
     }
 
@@ -775,6 +845,7 @@ class JapanHistoryAutomationGame {
       this.levelUpFx.group,
       this.vipVisitor.group,
       this.world.rootGroup,
+      this.frontierSystem.rootGroup,
       this.jomonSystem.group,
       this.era234System.group,
       this.currencySystem.group,
@@ -867,8 +938,14 @@ class JapanHistoryAutomationGame {
     if (!targetEra) return;
 
     this.hud.closeUpgradeModal();
+    this.hud.updateFrontierMissionBanner(null);
     this.dramaModal.hideWallBanner();
     this.joystick.reset();
+
+    // 時代移動前に現時代のフロンティア進行を保持（リセット時は skipSave=true かつ事前クリア済み）
+    if (!skipSave) {
+      this.frontierSaveState = this.frontierSystem.exportSaveState(this.frontierSaveState);
+    }
 
     // 旧時代シーンオブジェクトの取り外しと完全破棄
     this.scene.remove(
@@ -878,6 +955,7 @@ class JapanHistoryAutomationGame {
       this.levelUpFx.group,
       this.vipVisitor.group,
       this.world.rootGroup,
+      this.frontierSystem.rootGroup,
       this.jomonSystem.group,
       this.era234System.group,
       this.currencySystem.group,
@@ -894,6 +972,7 @@ class JapanHistoryAutomationGame {
     this.automation.dispose();
     this.era234System.dispose();
     this.jomonSystem.dispose();
+    this.frontierSystem.dispose();
     this.world.dispose();
     this.currencySystem.dispose();
     this.vipVisitor.dispose();
@@ -915,6 +994,9 @@ class JapanHistoryAutomationGame {
     this.jomonSellCooldown = 0;
     this.shipmentLoadCooldown = 0;
     this.materialInvestCooldown = 0;
+    this.frontierGateCurrencyCooldown = 0;
+    this.frontierGateMaterialCooldown = 0;
+    this.frontierMissionFocusTimer = 0;
     this.recycleBoxCooldown = 0;
     this.stationInFlightInput.clear();
     this.stationInFlightSecondary.clear();
@@ -944,6 +1026,9 @@ class JapanHistoryAutomationGame {
       this.assetManager
     );
     this.world = new IslandWorld(targetEra, this.palette, this.assetManager);
+    this.frontierSystem = new FrontierSystem(targetEra, this.palette);
+    this.world.setExtraWalkableCheck(this.checkFrontierWalkable);
+    this.frontierSystem.restoreSaveState(this.frontierSaveState);
     this.jomonSystem = new JomonWildernessSystem(targetEra, this.palette, this.assetManager);
     this.era234System = new Era234FieldSystem(targetEra, this.palette, this.assetManager);
     const towerCoords = this.getCurrencyTowerCoords(targetEra);
@@ -977,6 +1062,7 @@ class JapanHistoryAutomationGame {
       this.levelUpFx.group,
       this.vipVisitor.group,
       this.world.rootGroup,
+      this.frontierSystem.rootGroup,
       this.jomonSystem.group,
       this.era234System.group,
       this.currencySystem.group,
@@ -1083,6 +1169,11 @@ class JapanHistoryAutomationGame {
       this.hud.showTriviaToast(weatherEvent.label);
     }
     const weatherBuffs = this.weatherSystem.getActiveBuffs();
+    const activeFrontierBuff = this.frontierSystem.getStateSnapshot(this.player.position).activeBuff;
+    const frontierSpeedMult = activeFrontierBuff?.kind === 'speed' ? 1.35 : 1.0;
+    const frontierGatherSwingMult = activeFrontierBuff?.kind === 'gather' ? 1.45 : 1.0;
+    const frontierGatherPowerMult = activeFrontierBuff?.kind === 'gather' ? 1.75 : 1.0;
+    const frontierIncomeMult = activeFrontierBuff?.kind === 'income' ? 1.6 : 1.0;
 
     this.addiction.setExternalModifiers({
       rushDurationBonusSec: this.policyBuffs.rushDurationBonusSec,
@@ -1098,8 +1189,11 @@ class JapanHistoryAutomationGame {
     this.player.setExternalBoosts(
       this.addiction.getPlayerSpeedMultiplier() *
         this.policyBuffs.playerSpeedMult *
-        weatherBuffs.playerSpeedMult,
-      this.addiction.getSwingSpeedMultiplier() * weatherBuffs.swingSpeedMult,
+        weatherBuffs.playerSpeedMult *
+        frontierSpeedMult,
+      this.addiction.getSwingSpeedMultiplier() *
+        weatherBuffs.swingSpeedMult *
+        frontierGatherSwingMult,
       this.addiction.getAuraIntensity(),
       this.addiction.isRushActive()
     );
@@ -1112,6 +1206,8 @@ class JapanHistoryAutomationGame {
 
     let actionTarget: PlayerActionTarget | null = null;
     let era234Target: EraPlayerActionTarget | null = null;
+    let frontierNodeTarget: FrontierHarvestableNodeHit | null = null;
+    let frontierNodeToolKind: ToolActionKind | null = null;
     if (!anyModalOpen && !this.player.isFull()) {
       if (era.id === 'jomon') {
         actionTarget = this.jomonSystem.findPlayerActionTarget(
@@ -1124,11 +1220,27 @@ class JapanHistoryAutomationGame {
           this.player.position.z
         );
       }
+      if (!actionTarget && !era234Target) {
+        frontierNodeTarget = this.frontierSystem.findNearestHarvestableNode(
+          this.player.position.x,
+          this.player.position.z,
+          2.25
+        );
+        if (frontierNodeTarget) {
+          frontierNodeToolKind = this.getToolKindForFrontierNode(frontierNodeTarget.kind, era);
+        }
+      }
     }
     if (actionTarget) {
       this.player.setToolActionTarget(actionTarget.kind, actionTarget.x, actionTarget.z);
     } else if (era234Target) {
       this.player.setToolActionTarget(era234Target.kind, era234Target.x, era234Target.z);
+    } else if (frontierNodeTarget && frontierNodeToolKind) {
+      this.player.setToolActionTarget(
+        frontierNodeToolKind,
+        frontierNodeTarget.worldX,
+        frontierNodeTarget.worldZ
+      );
     } else {
       this.player.clearToolActionTarget();
     }
@@ -1151,8 +1263,24 @@ class JapanHistoryAutomationGame {
     this.sunLight.position.set(px + 18, 30, pz + 14);
     this.sunLight.target.position.set(px, 0, pz);
     const hitKind = this.player.consumeToolHit();
-    const gatherDmg = getGatherPowerDamage(this.gatherPowerLevel) * this.policyBuffs.gatherPowerMult;
+    const gatherDmg =
+      getGatherPowerDamage(this.gatherPowerLevel) *
+      this.policyBuffs.gatherPowerMult *
+      frontierGatherPowerMult;
     const combinedRegrowMult = this.world.regrowMult * weatherBuffs.regrowMult;
+
+    // 2.0 フロンティア高価値採取ノードへのToolActionヒット処理
+    if (hitKind && frontierNodeTarget && frontierNodeToolKind && hitKind === frontierNodeToolKind) {
+      this.awardFrontierNodeHarvest(
+        frontierNodeTarget,
+        hitKind,
+        px,
+        pz,
+        era,
+        false,
+        activeFrontierBuff?.kind === 'gather'
+      );
+    }
 
     // 2. 収穫・狩猟・伐採・加工・納品/販売ループ（時代1: 縄文2ライン / 時代2〜4: 収穫→納品ハブ）
     if (era.id === 'jomon') {
@@ -1520,6 +1648,130 @@ class JapanHistoryAutomationGame {
       }
     }
 
+    // 5b. RPGフロンティア関所への自動投資・宝箱開封・バフ祠起動
+    this.frontierGateCurrencyCooldown = Math.max(0, this.frontierGateCurrencyCooldown - dt);
+    this.frontierGateMaterialCooldown = Math.max(0, this.frontierGateMaterialCooldown - dt);
+    this.frontierMissionFocusTimer = Math.max(0, this.frontierMissionFocusTimer - dt);
+    if (!anyModalOpen) {
+      const activeGatePos = this.frontierSystem.getActiveGateWorldPos();
+      if (activeGatePos) {
+        const gDx = px - activeGatePos.x;
+        const gDz = pz - activeGatePos.z;
+        if (gDx * gDx + gDz * gDz <= 3.2 * 3.2) {
+          const gateZone = activeGatePos.zone;
+          const gateZoneId = gateZone.id;
+          const gateTargetZ = activeGatePos.z - 0.65;
+
+          // 通貨チャネル
+          if (this.frontierGateCurrencyCooldown <= 0) {
+            const availCurr = this.frontierSystem.canReserveGateCurrency(gateZoneId);
+            if (this.currency > 0 && availCurr > 0) {
+              const totalCost = Math.max(1, gateZone.mission.currencyCost);
+              const chunk = Math.max(1, Math.ceil(totalCost / 14));
+              const spend = Math.min(chunk, this.currency, availCurr);
+              this.currency -= spend;
+              this.frontierSystem.reserveGateCurrency(gateZoneId, spend);
+              this.frontierGateCurrencyCooldown = 0.064;
+
+              const progressRatio = 1 - Math.max(0, availCurr - spend) / totalCost;
+              this.juice.playPadInvest(progressRatio);
+
+              this.currencySystem.spawnFlyingItem({
+                kind: 'bale',
+                startX: px,
+                startY: 0.78,
+                startZ: pz,
+                endX: activeGatePos.x - 0.18,
+                endY: 0.52,
+                endZ: gateTargetZ,
+                arcHeight: 1.5,
+                duration: 0.23,
+                onComplete: () => {
+                  const unlockedNow = this.frontierSystem.investGateCurrency(gateZoneId, spend);
+                  this.handleFrontierGateInvestOutcome(gateZone, unlockedNow);
+                },
+              });
+            }
+          }
+
+          // 資材チャネル
+          if (
+            this.frontierGateMaterialCooldown <= 0 &&
+            gateZone.mission.materials &&
+            gateZone.mission.materials.length > 0
+          ) {
+            for (let m = 0; m < gateZone.mission.materials.length; m++) {
+              const req = gateZone.mission.materials[m];
+              if (!req) continue;
+              if (this.frontierSystem.canReserveGateMaterial(gateZoneId, req.itemId) <= 0) continue;
+              const entry = this.player.popCargoByItem(req.itemId);
+              if (!entry) continue;
+
+              this.frontierGateMaterialCooldown = 0.09;
+              this.frontierSystem.reserveGateMaterial(gateZoneId, req.itemId, 1);
+              this.juice.playPadInvest(0.68);
+              this.player.getStackTopWorldPosition(this.tempVecA);
+
+              this.currencySystem.spawnFlyingItem({
+                kind: 'sheaf',
+                itemId: req.itemId,
+                startX: this.tempVecA.x,
+                startY: this.tempVecA.y + 0.1,
+                startZ: this.tempVecA.z,
+                endX: activeGatePos.x + 0.18,
+                endY: 0.62,
+                endZ: gateTargetZ,
+                arcHeight: 1.4,
+                duration: 0.23,
+                onComplete: () => {
+                  const unlockedNow = this.frontierSystem.investGateMaterial(gateZoneId, req.itemId, 1);
+                  this.handleFrontierGateInvestOutcome(gateZone, unlockedNow);
+                },
+              });
+              break;
+            }
+          }
+        }
+      }
+
+      // 解放済み区画の宝箱開封（接近で自動オープン）
+      const openedChest = this.frontierSystem.tryOpenNearbyChest(px, pz, 2.15);
+      if (openedChest) {
+        this.openFrontierChestReward(
+          openedChest.chest,
+          openedChest.worldX,
+          openedChest.worldZ,
+          px,
+          pz,
+          era
+        );
+      }
+
+      // 解放済み区画のバフ祠起動
+      const activatedShrine = this.frontierSystem.tryActivateNearbyShrine(px, pz);
+      if (activatedShrine) {
+        const buffColor =
+          activatedShrine.buffKind === 'speed'
+            ? 0x38f2ff
+            : activatedShrine.buffKind === 'gather'
+              ? 0xffc438
+              : 0x52ff8a;
+        const buffDesc =
+          activatedShrine.buffKind === 'speed'
+            ? '移動速度UP'
+            : activatedShrine.buffKind === 'gather'
+              ? '採取効率＆ドロップUP'
+              : '全自動収益UP';
+        this.juice.playPolicyPick();
+        this.isoCamera.triggerShake(0.14, 0.2);
+        this.levelUpFx.trigger(px, pz, `⛩️ ${activatedShrine.label}!`, buffColor, '#fff4a3');
+        this.hud.showTriviaToast(
+          `⛩️ ${activatedShrine.label}発動！（${activatedShrine.durationSec}秒間・${buffDesc}）`
+        );
+        this.registerGameplayAction('upgrade', px, pz);
+      }
+    }
+
     // 6. 歴史の壁判定＆VIP・フィーバー＆自動化システム＆令和 AI自動経営モード
     const { unlockedCount } = this.world.getTerritoryMetrics();
     const eraProgressRatio = era.plots.length > 0 ? unlockedCount / era.plots.length : 1;
@@ -1542,7 +1794,8 @@ class JapanHistoryAutomationGame {
       this.addiction.getComboMultiplier() *
       this.addiction.getRushIncomeMultiplier() *
       this.policyBuffs.incomeMult *
-      weatherBuffs.incomeMult;
+      weatherBuffs.incomeMult *
+      frontierIncomeMult;
     this.automation.setFeverMultiplier(totalIncomeMult);
 
     // VIP出現制御：初回は90秒経過＋初回マイルストーン達成後、2回目以降は120〜180秒間隔
@@ -1581,9 +1834,10 @@ class JapanHistoryAutomationGame {
       }
     }
 
-    // 7. ワールド・縄文・時代2〜4・ボトルネック・通貨・お宝・リサイクル箱・祝福演出・カメラ・HUD 更新
+    // 7. ワールド・フロンティア・縄文・時代2〜4・ボトルネック・通貨・お宝・リサイクル箱・祝福演出・カメラ・HUD 更新
     this.world.setRecycleHighlight(this.player.isFull());
     this.world.update(dt, this.elapsedSec, this.player.position);
+    this.frontierSystem.update(anyModalOpen ? 0 : dt, this.elapsedSec, this.player.position);
     this.jomonSystem.update(dt, this.elapsedSec);
     this.era234System.update(dt, this.elapsedSec);
     this.wallSystem.update(dt, this.elapsedSec);
@@ -1756,6 +2010,7 @@ class JapanHistoryAutomationGame {
       dashState: this.player.getDashHudState(),
       weather: this.weatherSystem.getHudSnapshot(),
     });
+    this.syncFrontierHud(era, anyModalOpen);
     this.hud.tick(dt);
   }
 
@@ -2096,6 +2351,12 @@ class JapanHistoryAutomationGame {
         const n = nodes[i];
         if (n) this.awardEra234NodeHit(n, n.toolKind, px, pz, gatherDmg, era, true);
       }
+    }
+    const dashFrontierNode = this.frontierSystem.findNearestHarvestableNode(px, pz, aoeRadius);
+    if (dashFrontierNode) {
+      const fTool = this.getToolKindForFrontierNode(dashFrontierNode.kind, era);
+      const isGatherBuff = this.frontierSystem.getStateSnapshot(this.player.position).activeBuff?.kind === 'gather';
+      this.awardFrontierNodeHarvest(dashFrontierNode, fTool, px, pz, era, true, isGatherBuff);
     }
 
     // 2. レア珍獣・レアキャラへの体当たり判定
@@ -2542,8 +2803,19 @@ class JapanHistoryAutomationGame {
     const campfire = this.jomonSystem.campfireStation;
     const sawmill = this.jomonSystem.sawmillStation;
     const rareInfo = this.rareEncounter.getActiveInfo();
+    const activeFrontierGate = this.frontierSystem.getActiveGateWorldPos();
 
-    if (rareInfo) {
+    if (activeFrontierGate && this.frontierMissionFocusTimer > 0) {
+      primary = this.setGuideSlot(
+        0,
+        `guide_frontier:${activeFrontierGate.zone.id}`,
+        activeFrontierGate.x,
+        activeFrontierGate.z,
+        '⚔️',
+        activeFrontierGate.zone.name,
+        '#ffcf5c'
+      );
+    } else if (rareInfo) {
       primary = this.setGuideSlot(
         0,
         'guide_rare',
@@ -2831,7 +3103,22 @@ class JapanHistoryAutomationGame {
     }
 
     const secondaryPad = nearestAffordablePad ?? nearestVisiblePad;
-    if (secondaryPad) {
+    if (!secondaryPad && activeFrontierGate && !this.player.isFull()) {
+      // 拠点の全拡張パッドを解放済みなら北の未解放関所を主ターゲットに誘導
+      if (!primary || (primary.id !== 'guide_rare' && primary.id !== 'guide_treasure' && primary.id !== 'guide_currency')) {
+        primary = this.setGuideSlot(
+          0,
+          `guide_frontier:${activeFrontierGate.zone.id}`,
+          activeFrontierGate.x,
+          activeFrontierGate.z,
+          '⚔️',
+          activeFrontierGate.zone.name,
+          '#ffcf5c'
+        );
+        this.guideTargetsScratch.length = 0;
+        this.guideTargetsScratch.push(primary);
+      }
+    } else if (secondaryPad) {
       const secId = `pad:${secondaryPad.config.id}`;
       if (!primary || primary.id !== secId) {
         const isAff = secondaryPad === nearestAffordablePad;
@@ -2843,6 +3130,20 @@ class JapanHistoryAutomationGame {
           isAff ? '🔓' : '🔒',
           secondaryPad.config.name,
           isAff ? '#6ee787' : '#9be7ff'
+        );
+        this.guideTargetsScratch.push(sec);
+      }
+    } else if (activeFrontierGate) {
+      const gateId = `guide_frontier:${activeFrontierGate.zone.id}`;
+      if (!primary || primary.id !== gateId) {
+        const sec = this.setGuideSlot(
+          1,
+          gateId,
+          activeFrontierGate.x,
+          activeFrontierGate.z,
+          '⚔️',
+          activeFrontierGate.zone.name,
+          '#ffcf5c'
         );
         this.guideTargetsScratch.push(sec);
       }
@@ -3284,13 +3585,269 @@ class JapanHistoryAutomationGame {
     return this.player.sumCarriedValues((itemId) => this.computeSalvageValueForItem(itemId, era));
   }
 
-  /** 表示中かつ未解放の全拡張パッドにおける指定建築資材の総残数を取得 */
+  // -------------------------------------------------------------------------
+  // RPGフロンティア開拓（関所投資・採取ノード・宝箱・HUD同期・デバッグ）
+  // -------------------------------------------------------------------------
+  private getToolKindForFrontierNode(kind: FrontierNodeKind, era: EraConfig): ToolActionKind {
+    switch (kind) {
+      case 'wild_hunt':
+        return 'spear_hunt';
+      case 'ancient_tree':
+        return 'axe_chop';
+      case 'rich_ore':
+        return 'pickaxe_mine';
+      case 'crystal_vein':
+        return 'laser_beam';
+      case 'relic_crate':
+        return era.id === 'jomon' ? 'axe_chop' : era.id === 'reiwa' ? 'laser_beam' : 'pickaxe_mine';
+    }
+  }
+
+  private awardFrontierNodeHarvest(
+    hit: FrontierHarvestableNodeHit,
+    hitKind: ToolActionKind,
+    px: number,
+    pz: number,
+    era: EraConfig,
+    isDashAoE: boolean,
+    gatherBuffActive: boolean
+  ): void {
+    const res = this.frontierSystem.harvestNode(hit.nodeId);
+    if (!res) return;
+
+    if (hitKind === 'axe_chop') {
+      this.juice.playAxeChopHit();
+      this.juice.playTreeFall();
+      this.isoCamera.triggerShake(0.09, 0.12);
+    } else if (hitKind === 'spear_hunt') {
+      this.juice.playSpearHit();
+      this.juice.playBoarDefeat();
+      this.isoCamera.triggerShake(0.09, 0.12);
+    } else if (hitKind === 'pickaxe_mine') {
+      this.juice.playPickaxeHit();
+      this.juice.playRockBreak();
+      this.isoCamera.triggerShake(0.09, 0.12);
+    } else if (hitKind === 'laser_beam') {
+      this.juice.playLaserZap();
+      this.juice.playCurrencyCollect();
+    } else {
+      this.juice.playHarvest();
+    }
+
+    const dropCount = res.amount + (gatherBuffActive ? 1 : 0);
+    const unitValue = Math.max(1, Math.round(era.starterCropValue * hit.rewardMultiplier));
+    this.deliverGatherDrops(
+      res.itemId,
+      dropCount,
+      unitValue,
+      res.worldX,
+      res.worldZ,
+      0.55,
+      era,
+      px,
+      pz,
+      isDashAoE
+    );
+  }
+
+  private handleFrontierGateInvestOutcome(zone: FrontierZoneConfig, unlockedNow: boolean): void {
+    this.registerGameplayAction(
+      unlockedNow ? 'unlock' : 'invest',
+      this.player.position.x,
+      this.player.position.z,
+      'invest',
+      1
+    );
+    if (unlockedNow) {
+      this.onFrontierZoneUnlocked(zone);
+      return;
+    }
+    this.suppressSave = false;
+    this.saveGameState();
+  }
+
+  private onFrontierZoneUnlocked(zone: FrontierZoneConfig): void {
+    const era = this.getCurrentEra();
+    const px = this.player.position.x;
+    const pz = this.player.position.z;
+    const reward = Math.max(0, zone.rewardCurrency);
+
+    if (reward > 0) {
+      this.currency += reward;
+      this.addiction.recordMissionProgress(
+        'earn',
+        reward,
+        era,
+        this.world.getTerritoryMetrics().unlockedCount
+      );
+    }
+
+    this.frontierMissionFocusTimer = 0;
+    this.juice.playJackpot();
+    this.juice.haptic('heavy');
+    this.isoCamera.triggerShake(0.28, 0.36);
+    this.syncCameraTerritoryZoom();
+
+    this.levelUpFx.trigger(
+      px,
+      pz,
+      `⚔️ ${zone.name} 解放!`,
+      zone.accentColor,
+      '#fff4a3'
+    );
+    this.spawnCurrencyFountain(px, pz - 1.2, px, pz, 10);
+
+    const discoverySubtitle =
+      reward > 0
+        ? `${zone.subtitle}｜報酬 ${era.currencyIcon}+${reward.toLocaleString('ja-JP')}${era.currencyUnit}`
+        : `${zone.subtitle} — ${zone.clearLine}`;
+    this.hud.showFrontierDiscoveryBanner(`⚔️ 新エリア解放！ ${zone.name}`, discoverySubtitle);
+
+    this.suppressSave = false;
+    this.saveGameState();
+  }
+
+  private openFrontierChestReward(
+    chest: FrontierChestDef,
+    wx: number,
+    wz: number,
+    px: number,
+    pz: number,
+    era: EraConfig
+  ): void {
+    const rewardCurr = Math.max(0, chest.rewardCurrency);
+    let totalCurr = rewardCurr;
+    let packedMatCount = 0;
+
+    if (chest.rewardMaterial) {
+      const matId = chest.rewardMaterial.itemId;
+      const matAmt = Math.max(1, chest.rewardMaterial.amount);
+      for (let i = 0; i < matAmt; i++) {
+        if (!this.player.isFull()) {
+          this.player.pushCargo(era.starterCropValue, matId);
+          packedMatCount += 1;
+          this.player.getStackTopWorldPosition(this.tempVecA);
+          this.currencySystem.spawnFlyingItem({
+            kind: 'sheaf',
+            itemId: matId,
+            startX: wx,
+            startY: 0.72,
+            startZ: wz,
+            endX: this.tempVecA.x,
+            endY: this.tempVecA.y,
+            endZ: this.tempVecA.z,
+            trackPlayer: true,
+            targetOffsetY: 0.65 + this.player.getCarryCount() * 0.14,
+            arcHeight: 1.25 + i * 0.14,
+            duration: 0.22 + i * 0.04,
+          });
+        } else {
+          totalCurr += this.computeSalvageValueForItem(matId, era);
+        }
+      }
+    }
+
+    this.currency += totalCurr;
+    this.juice.playJackpot();
+    this.isoCamera.triggerShake(0.18, 0.24);
+    this.spawnCurrencyFountain(wx, wz, px, pz, 10);
+    this.levelUpFx.trigger(
+      px,
+      pz,
+      `🎁 ${chest.label} +${totalCurr.toLocaleString('ja-JP')}!`,
+      0xffd43b,
+      '#fff4a3'
+    );
+
+    const matSummary =
+      chest.rewardMaterial && packedMatCount > 0
+        ? ` ＆ ${ITEM_DEFS[chest.rewardMaterial.itemId].icon}${ITEM_DEFS[chest.rewardMaterial.itemId].name}×${packedMatCount}`
+        : '';
+    this.hud.showTriviaToast(
+      `🎁 【${chest.label}】開封！+${era.currencyIcon} ${totalCurr.toLocaleString('ja-JP')}${era.currencyUnit}${matSummary}`
+    );
+
+    const { unlockedCount } = this.world.getTerritoryMetrics();
+    this.registerGameplayAction('treasure', px, pz, 'treasure', 1);
+    this.addiction.recordMissionProgress('earn', totalCurr, era, unlockedCount);
+    this.suppressSave = false;
+    this.saveGameState();
+  }
+
+  private canPlayerAffordGate(activeGate: NonNullable<FrontierStateSnapshot['activeGate']>): boolean {
+    if (this.currency < activeGate.remainingCurrency) return false;
+    for (const [itemId, rem] of Object.entries(activeGate.remainingMaterials)) {
+      if (rem > 0 && this.player.countCargoByItem(itemId as ItemId) < rem) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private syncFrontierHud(era: EraConfig, anyModalOpen: boolean): void {
+    const snap = this.frontierSystem.getStateSnapshot(this.player.position);
+
+    let activeBuffText: string | null = null;
+    if (snap.activeBuff && snap.activeBuff.remainingSec > 0) {
+      const b = snap.activeBuff;
+      const icon = b.kind === 'speed' ? '⚡' : b.kind === 'gather' ? '⛏️' : '💰';
+      const shortName = b.kind === 'speed' ? '疾風' : b.kind === 'gather' ? '採取UP' : '収益UP';
+      activeBuffText = `${icon}${shortName} ${Math.ceil(b.remainingSec)}s`;
+    }
+
+    this.frontierHudScratch.currentZoneIndex = snap.playerCurrentZone;
+    this.frontierHudScratch.clearedZones = snap.clearedZones;
+    this.frontierHudScratch.currentZoneName = snap.currentZoneName;
+    this.frontierHudScratch.nextGateLabel = snap.activeGate ? snap.activeGate.zoneName : null;
+    this.frontierHudScratch.activeBuffText = activeBuffText;
+    this.hud.updateFrontierRoute(this.frontierHudScratch);
+
+    const ag = snap.activeGate;
+    const showBanner =
+      !anyModalOpen &&
+      ag !== null &&
+      (snap.nearestActiveGateDist <= 7.5 || this.frontierMissionFocusTimer > 0);
+
+    if (showBanner && ag) {
+      this.frontierMissionBannerScratch.visible = true;
+      this.frontierMissionBannerScratch.zoneName = ag.zoneName;
+      this.frontierMissionBannerScratch.guideName = ag.guideName;
+      this.frontierMissionBannerScratch.guideLine = ag.guideLine;
+      this.frontierMissionBannerScratch.requirements = ag.requirements;
+      this.frontierMissionBannerScratch.rewardText = `${era.currencyIcon}+${ag.rewardCurrency.toLocaleString('ja-JP')}${era.currencyUnit}`;
+      this.frontierMissionBannerScratch.readyToClear =
+        ag.readyToClear || this.canPlayerAffordGate(ag);
+      this.hud.updateFrontierMissionBanner(this.frontierMissionBannerScratch);
+    } else {
+      this.hud.updateFrontierMissionBanner(null);
+    }
+  }
+
+  private debugUnlockNextFrontierGate(closeSettings = false): string | null {
+    if (closeSettings) {
+      this.phase4Ui.closeAllModals();
+      this.joystick.reset();
+    }
+    const unlockedZone = this.frontierSystem.forceUnlockNextGate();
+    if (!unlockedZone) {
+      this.hud.showTriviaToast('🏆 この時代の全フロンティア関所はすべて解放済みです！');
+      return null;
+    }
+    this.onFrontierZoneUnlocked(unlockedZone);
+    return unlockedZone.id;
+  }
+
+  /** 表示中かつ未解放の全拡張パッド＋アクティブ関所における指定建築資材の総残数を取得 */
   private getRemainingVisibleMaterialDemand(itemId: ItemId): number {
     let needed = 0;
     for (let i = 0; i < this.world.pads.length; i++) {
       const pad = this.world.pads[i];
       if (!pad || !pad.visible || pad.unlocked) continue;
       needed += pad.remainingMaterials[itemId] ?? 0;
+    }
+    const activeGate = this.frontierSystem.getStateSnapshot(this.player.position).activeGate;
+    if (activeGate) {
+      needed += activeGate.remainingMaterials[itemId] ?? 0;
     }
     return needed;
   }
@@ -3345,10 +3902,11 @@ class JapanHistoryAutomationGame {
   private syncCameraTerritoryZoom(): void {
     const era = this.getCurrentEra();
     const { unlockedCount, maxGridDist } = this.world.getTerritoryMetrics();
+    const frontierCleared = this.frontierSystem.getStateSnapshot(this.player.position).clearedZones;
     const baseGridDist =
       era.id === 'jomon' ? 4.4 : era.id === 'edo' ? 5.2 : era.id === 'meiji' ? 6.0 : 6.8;
     this.isoCamera.updateTerritoryScale(era.cameraBaseZoom, unlockedCount, maxGridDist, baseGridDist);
-    this.isoCamera.setOverviewZoomForEra(era.mapHalfExtentTiles);
+    this.isoCamera.setOverviewZoomForEra(era.mapHalfExtentTiles + 1.4 + frontierCleared * 1.6);
   }
 
   private computeQuestMessage(): string {
@@ -3583,6 +4141,7 @@ class JapanHistoryAutomationGame {
     this.selectedPolicyIds.clear();
     this.pendingPolicyPicks = 0;
     this.rareDefeatedCount = 0;
+    this.frontierSaveState = {};
     this.addiction.restoreMissionState(0, 0);
 
     this.isoCamera.resetAzimuth();
@@ -3603,6 +4162,7 @@ class JapanHistoryAutomationGame {
     };
     const playerCarriedItems = this.player.getCarriedItemsSnapshot();
     const missionSave = this.addiction.getMissionSaveState();
+    this.frontierSaveState = this.frontierSystem.exportSaveState(this.frontierSaveState);
 
     this.saveSystem.save({
       currentEraIndex: this.currentEraIndex,
@@ -3628,6 +4188,7 @@ class JapanHistoryAutomationGame {
       aiAutoUpgradeEnabled: this.aiAutoEnabled,
       soundEnabled: this.juice.isSoundEnabled(),
       hapticsEnabled: this.juice.isHapticsEnabled(),
+      frontier: this.frontierSaveState,
       lastSavedTimestamp: Date.now(),
     });
   }
@@ -3809,6 +4370,25 @@ class JapanHistoryAutomationGame {
               remainingCost: p.remainingCost,
               remainingMaterials: { ...p.remainingMaterials },
             })),
+          frontier: (() => {
+            const fs = this.frontierSystem.getStateSnapshot(this.player.position);
+            return {
+              clearedZones: fs.clearedZones,
+              totalZones: fs.totalZones,
+              activeZoneIndex: fs.activeZoneIndex,
+              playerCurrentZone: fs.playerCurrentZone,
+              currentZoneName: fs.currentZoneName,
+              activeGatePos: fs.activeGate
+                ? {
+                    x: Number(fs.activeGate.worldX.toFixed(2)),
+                    z: Number(fs.activeGate.worldZ.toFixed(2)),
+                  }
+                : null,
+              activeBuff: fs.activeBuff
+                ? `${fs.activeBuff.kind}:${Math.ceil(fs.activeBuff.remainingSec)}s`
+                : null,
+            };
+          })(),
         };
       },
       addCurrency: (amount: number) => {
@@ -3825,6 +4405,9 @@ class JapanHistoryAutomationGame {
         const unlockedNow = this.world.forceUnlockPad(target);
         this.handlePadInvestOutcome(target, unlockedNow);
         return target.config.id;
+      },
+      unlockNextFrontierGate: () => {
+        return this.debugUnlockNextFrontierGate(false);
       },
       triggerWallNow: () => {
         this.triggerWallEvent();
@@ -3892,6 +4475,7 @@ class JapanHistoryAutomationGame {
     }
 
     const padStates = this.world.exportPadStates();
+    const frontierState = this.frontierSystem.exportSaveState(this.frontierSaveState);
     const stationStates = {
       ...this.jomonSystem.exportStationStates(),
       ...this.era234System.exportStationStates(),
@@ -3909,6 +4493,7 @@ class JapanHistoryAutomationGame {
       this.levelUpFx.group,
       this.vipVisitor.group,
       this.world.rootGroup,
+      this.frontierSystem.rootGroup,
       this.jomonSystem.group,
       this.era234System.group,
       this.currencySystem.group,
@@ -3925,6 +4510,7 @@ class JapanHistoryAutomationGame {
     this.automation.dispose();
     this.era234System.dispose();
     this.jomonSystem.dispose();
+    this.frontierSystem.dispose();
     this.world.dispose();
     this.currencySystem.dispose();
     this.vipVisitor.dispose();
@@ -3958,6 +4544,9 @@ class JapanHistoryAutomationGame {
       this.vipVisitor.spawn();
     }
     this.world = new IslandWorld(era, this.palette, this.assetManager);
+    this.frontierSystem = new FrontierSystem(era, this.palette);
+    this.world.setExtraWalkableCheck(this.checkFrontierWalkable);
+    this.frontierSystem.restoreSaveState(frontierState);
     this.jomonSystem = new JomonWildernessSystem(era, this.palette, this.assetManager);
     this.era234System = new Era234FieldSystem(era, this.palette, this.assetManager);
     const towerCoords = this.getCurrencyTowerCoords(era);
@@ -4012,6 +4601,7 @@ class JapanHistoryAutomationGame {
       this.levelUpFx.group,
       this.vipVisitor.group,
       this.world.rootGroup,
+      this.frontierSystem.rootGroup,
       this.jomonSystem.group,
       this.era234System.group,
       this.currencySystem.group,

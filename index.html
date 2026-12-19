@@ -85,12 +85,32 @@
           <button type="button" id="carry-recycle-cancel" class="carry-recycle-cancel" aria-label="閉じる">×</button>
         </div>
 
-        <!-- 偉人バフ表示＆天候＆AI自動経営トグル -->
+        <!-- 偉人バフ表示＆祠バフ＆天候＆AI自動経営トグル -->
         <div id="hud-subtop">
           <div id="buff-badges" aria-label="発動中の偉人バフ"></div>
+          <span id="frontier-shrine-buff" class="frontier-shrine-buff" role="status" hidden></span>
           <span id="weather-chip" class="weather-chip" hidden></span>
           <button type="button" id="ai-auto-btn" class="ai-auto-btn" hidden>🤖 AI自動経営: OFF</button>
         </div>
+
+        <!-- RPG開拓ルート進捗ストリップ（タップで次の関所ミッションを表示・誘導） -->
+        <button
+          type="button"
+          id="frontier-route-strip"
+          class="frontier-route-strip"
+          aria-label="開拓ルート進捗（タップで次の関所へ誘導）"
+        >
+          <span id="frontier-zone-label" class="frontier-zone-label">⚔️ 拠点エリア</span>
+          <span class="frontier-stepper" aria-hidden="true">
+            <span class="frontier-step-node is-current is-cleared" data-zone="0">拠点</span>
+            <span class="frontier-step-line" data-line="1"></span>
+            <span class="frontier-step-node is-next" data-zone="1">①</span>
+            <span class="frontier-step-line" data-line="2"></span>
+            <span class="frontier-step-node is-locked" data-zone="2">②</span>
+            <span class="frontier-step-line" data-line="3"></span>
+            <span class="frontier-step-node is-locked" data-zone="3">③</span>
+          </span>
+        </button>
 
         <!-- スリム1行目標チップ（連続プチミッション進捗＋報酬バッジ付き・タップで詳細図鑑を開き×で非表示） -->
         <div id="quest-mini-row" class="quest-mini-row">
@@ -102,6 +122,34 @@
           </button>
           <button type="button" id="quest-mini-hide" class="quest-mini-hide" aria-label="目標チップを隠す">×</button>
         </div>
+
+        <!-- RPG関所ミッションバナー（関所接近またはルートタップ時のみ表示） -->
+        <section
+          id="frontier-mission-banner"
+          class="frontier-mission-banner"
+          role="region"
+          aria-label="関所解放ミッション"
+          hidden
+        >
+          <div class="frontier-mission-head">
+            <span class="frontier-mission-guide-wrap">
+              <span class="frontier-mission-avatar" aria-hidden="true">🧭</span>
+              <span id="frontier-mission-guide" class="frontier-mission-guide">案内人</span>
+            </span>
+            <span id="frontier-mission-zone" class="frontier-mission-zone">次の関所</span>
+            <button
+              type="button"
+              id="frontier-mission-close"
+              class="frontier-mission-close"
+              aria-label="関所ミッションを閉じる"
+            >×</button>
+          </div>
+          <p id="frontier-mission-line" class="frontier-mission-line"></p>
+          <div class="frontier-mission-foot">
+            <div id="frontier-mission-reqs" class="frontier-mission-reqs"></div>
+            <span id="frontier-mission-reward" class="frontier-mission-reward" hidden></span>
+          </div>
+        </section>
 
         <!-- 動的コンボ＆歴史ラッシュピル（待機時は自動非表示） -->
         <div id="combo-rush-hud" class="combo-rush-hud" aria-live="polite" hidden>
@@ -120,6 +168,19 @@
           <span class="trivia-badge">歴史メモ</span>
           <span id="trivia-toast-text"></span>
           <button type="button" id="trivia-close-btn" class="trivia-close-btn" aria-label="メモを閉じる">×</button>
+        </div>
+
+        <!-- RPG新エリア解放・到達アナウンスバナー（2.8秒自動消去・操作非ブロック） -->
+        <div
+          id="frontier-discovery-banner"
+          class="frontier-discovery-banner"
+          role="status"
+          aria-live="polite"
+          hidden
+        >
+          <div class="frontier-discovery-kicker">✦ 新たな開拓地 ✦</div>
+          <div id="frontier-discovery-title" class="frontier-discovery-title"></div>
+          <div id="frontier-discovery-subtitle" class="frontier-discovery-subtitle"></div>
         </div>
 
         <div id="offscreen-indicators" class="offscreen-indicators" aria-hidden="true"></div>

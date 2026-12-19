@@ -24,7 +24,46 @@ export interface UpgradeRowData {
   cost: number;
 }
 
+/** RPG開拓ルートストリップ＆祠バフ表示のビューモデル */
+export interface FrontierHudState {
+  currentZoneIndex: number;
+  clearedZones: number;
+  currentZoneName: string;
+  nextGateLabel: string | null;
+  activeBuffText: string | null;
+}
+
+/** RPG関所ミッションの必要資源・通貨1件分 */
+export interface FrontierMissionRequirementView {
+  icon: string;
+  label: string;
+  remaining: number;
+  total: number;
+}
+
+/** RPG関所ミッションバナーのビューモデル */
+export interface FrontierMissionBannerState {
+  visible: boolean;
+  zoneName: string;
+  guideName: string;
+  guideLine: string;
+  requirements: FrontierMissionRequirementView[];
+  rewardText: string;
+  readyToClear: boolean;
+}
+
 type UpgradeFilter = 'all' | 'player' | 'facility';
+
+function formatZoneDisplayName(name: string, currentZoneIndex: number): string {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    return currentZoneIndex <= 0 ? '⚔️ 拠点エリア' : `🗺️ 開拓エリア ${currentZoneIndex}`;
+  }
+  if (/^[\p{Extended_Pictographic}]/u.test(trimmed)) {
+    return trimmed;
+  }
+  return currentZoneIndex <= 0 ? `⚔️ ${trimmed}` : `🗺️ ${trimmed}`;
+}
 
 function formatCompactQuestText(msg: string): string {
   const clean = msg.replace(/\s+/g, ' ').trim();
@@ -67,11 +106,33 @@ export class HudController {
   private readonly eraProgressText = document.getElementById('era-progress-text')!;
 
   private readonly buffBadgesEl = document.getElementById('buff-badges')!;
+  private readonly frontierShrineBuff = document.getElementById('frontier-shrine-buff') as HTMLElement | null;
   private readonly weatherChip = document.getElementById('weather-chip') as HTMLElement | null;
   private readonly aiAutoBtn = document.getElementById('ai-auto-btn') as HTMLButtonElement;
   private readonly evolveEraBtn = document.getElementById('evolve-era-btn') as HTMLButtonElement;
   private readonly eraFlashEl = document.getElementById('era-flash')!;
   private readonly rushVignetteEl = document.getElementById('rush-vignette') as HTMLElement | null;
+
+  private readonly frontierRouteStrip = document.getElementById('frontier-route-strip') as HTMLButtonElement | null;
+  private readonly frontierZoneLabel = document.getElementById('frontier-zone-label') as HTMLElement | null;
+  private readonly frontierStepNodes = Array.from(
+    document.querySelectorAll<HTMLElement>('#frontier-route-strip .frontier-step-node[data-zone]')
+  );
+  private readonly frontierStepLines = Array.from(
+    document.querySelectorAll<HTMLElement>('#frontier-route-strip .frontier-step-line[data-line]')
+  );
+
+  private readonly frontierMissionBanner = document.getElementById('frontier-mission-banner') as HTMLElement | null;
+  private readonly frontierMissionGuide = document.getElementById('frontier-mission-guide') as HTMLElement | null;
+  private readonly frontierMissionZone = document.getElementById('frontier-mission-zone') as HTMLElement | null;
+  private readonly frontierMissionClose = document.getElementById('frontier-mission-close') as HTMLButtonElement | null;
+  private readonly frontierMissionLine = document.getElementById('frontier-mission-line') as HTMLElement | null;
+  private readonly frontierMissionReqs = document.getElementById('frontier-mission-reqs') as HTMLElement | null;
+  private readonly frontierMissionReward = document.getElementById('frontier-mission-reward') as HTMLElement | null;
+
+  private readonly frontierDiscoveryBanner = document.getElementById('frontier-discovery-banner') as HTMLElement | null;
+  private readonly frontierDiscoveryTitle = document.getElementById('frontier-discovery-title') as HTMLElement | null;
+  private readonly frontierDiscoverySubtitle = document.getElementById('frontier-discovery-subtitle') as HTMLElement | null;
 
   private readonly questMiniRow = document.getElementById('quest-mini-row') as HTMLElement | null;
   private readonly questMiniChip = document.getElementById('quest-mini-chip') as HTMLButtonElement | null;
@@ -159,8 +220,18 @@ export class HudController {
   private currencyPopTimer: number | null = null;
   private carryPopTimer: number | null = null;
   private triviaHideTimer: number | null = null;
+  private frontierDiscoveryTimer: number | null = null;
   private readonly triviaQueue: string[] = [];
   private activeTriviaText: string | null = null;
+
+  private lastFrontierRouteKey = '';
+  private lastFrontierBuffText = '';
+  private lastMissionBannerVisible = false;
+  private lastMissionBannerKey = '';
+  private lastMissionReqsKey = '';
+  private activeMissionZoneName = '';
+  private dismissedMissionZone = '';
+  private debugFrontierObserver: MutationObserver | null = null;
 
   private readonly rowButtons = new Map<string, { btn: HTMLButtonElement; cost: number; maxed: boolean }>();
 
@@ -170,6 +241,10 @@ export class HudController {
   private lastCarryIcon = '';
 
   private readonly onPurchaseUpgrade: (id: string) => void;
+  /** RPG開拓ルートストリップタップ時のコールバック */
+  public onFrontierRouteTap?: () => void;
+  /** 設定デバッグ「⚔️ 次の関所を解放」ボタン押下時のコールバック */
+  public onDebugUnlockFrontier?: () => void;
 
   constructor(callbacks: {
     onOpenUpgrade: () => void;
@@ -184,8 +259,12 @@ export class HudController {
     onRotateCamera?: () => void;
     onZoomIn?: () => void;
     onZoomOut?: () => void;
+    onFrontierRouteTap?: () => void;
+    onDebugUnlockFrontier?: () => void;
   }) {
     this.onPurchaseUpgrade = callbacks.onPurchaseUpgrade;
+    this.onFrontierRouteTap = callbacks.onFrontierRouteTap;
+    this.onDebugUnlockFrontier = callbacks.onDebugUnlockFrontier;
 
     // カスタムSVGゲームアイコンを設定
     if (this.upgradeFabIcon) this.upgradeFabIcon.innerHTML = ICON_UPGRADE_SVG;
@@ -305,6 +384,55 @@ export class HudController {
     this.zoomOutBtn?.addEventListener('click', () => {
       callbacks.onZoomOut?.();
     });
+    this.frontierRouteStrip?.addEventListener('click', () => {
+      this.dismissedMissionZone = '';
+      this.onFrontierRouteTap?.();
+    });
+    this.frontierMissionClose?.addEventListener('click', () => {
+      this.dismissedMissionZone = this.activeMissionZoneName;
+      this.lastMissionBannerVisible = false;
+      this.lastMissionBannerKey = '';
+      if (this.frontierMissionBanner) {
+        this.frontierMissionBanner.hidden = true;
+      }
+    });
+
+    // 設定＆デバッグモーダル（動的生成）に「⚔️ 次の関所を解放」ボタンを組み込む
+    this.initDebugFrontierButtonMount();
+  }
+
+  private initDebugFrontierButtonMount(): void {
+    if (this.tryMountDebugFrontierButton()) return;
+    queueMicrotask(() => {
+      this.tryMountDebugFrontierButton();
+    });
+    const root = document.getElementById('game-root') ?? document.body;
+    if (!root || typeof MutationObserver === 'undefined') return;
+    this.debugFrontierObserver = new MutationObserver(() => {
+      if (this.tryMountDebugFrontierButton()) {
+        this.debugFrontierObserver?.disconnect();
+        this.debugFrontierObserver = null;
+      }
+    });
+    this.debugFrontierObserver.observe(root, { childList: true });
+  }
+
+  private tryMountDebugFrontierButton(): boolean {
+    const existing = document.getElementById('debug-unlock-frontier-btn');
+    if (existing) return true;
+    const grid = document.querySelector<HTMLElement>('#settings-modal .debug-btn-grid');
+    if (!grid) return false;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'debug-unlock-frontier-btn';
+    btn.className = 'debug-btn debug-btn--wide frontier-debug-btn';
+    btn.textContent = '⚔️ 次の関所を解放';
+    btn.addEventListener('click', () => {
+      this.onDebugUnlockFrontier?.();
+    });
+    grid.appendChild(btn);
+    return true;
   }
 
   public setOverviewActive(active: boolean): void {
@@ -359,6 +487,23 @@ export class HudController {
     this.lastStructureKey = '';
     if (this.questMiniRow) {
       this.questMiniRow.hidden = false;
+    }
+
+    // 時代切替時に関所バナー・解放アナウンスをリセット
+    this.dismissedMissionZone = '';
+    this.activeMissionZoneName = '';
+    this.lastMissionBannerVisible = false;
+    this.lastMissionBannerKey = '';
+    this.lastMissionReqsKey = '';
+    if (this.frontierMissionBanner) {
+      this.frontierMissionBanner.hidden = true;
+    }
+    if (this.frontierDiscoveryTimer !== null) {
+      window.clearTimeout(this.frontierDiscoveryTimer);
+      this.frontierDiscoveryTimer = null;
+    }
+    if (this.frontierDiscoveryBanner) {
+      this.frontierDiscoveryBanner.hidden = true;
     }
 
     const themeMeta = document.querySelector('meta[name="theme-color"]');
@@ -810,6 +955,187 @@ export class HudController {
         this.evolveEraBtn.hidden = true;
       }
     }
+  }
+
+  /**
+   * RPG開拓ルート進捗ストリップ＆祠バフピルを差分更新（60fpsゼロ無駄更新）
+   */
+  public updateFrontierRoute(state: FrontierHudState): void {
+    const clampedCurrent = Math.max(0, Math.min(3, Math.floor(state.currentZoneIndex)));
+    const clampedCleared = Math.max(0, Math.min(3, Math.floor(state.clearedZones)));
+    const routeKey = `${clampedCurrent}|${clampedCleared}|${state.currentZoneName}|${state.nextGateLabel ?? ''}`;
+
+    if (routeKey !== this.lastFrontierRouteKey) {
+      this.lastFrontierRouteKey = routeKey;
+
+      if (this.frontierZoneLabel) {
+        this.frontierZoneLabel.textContent = formatZoneDisplayName(state.currentZoneName, clampedCurrent);
+      }
+
+      if (this.frontierRouteStrip) {
+        const nextHint = state.nextGateLabel
+          ? `次の関所：${state.nextGateLabel}（タップで誘導）`
+          : 'すべての関所を解放済み！';
+        this.frontierRouteStrip.title = nextHint;
+        this.frontierRouteStrip.setAttribute('aria-label', `${state.currentZoneName}・${nextHint}`);
+        this.frontierRouteStrip.classList.toggle('is-all-cleared', clampedCleared >= 3);
+      }
+
+      for (const node of this.frontierStepNodes) {
+        const idx = Number(node.dataset.zone ?? '0');
+        const isCurrent = idx === clampedCurrent;
+        const isCleared = idx === 0 || idx <= clampedCleared;
+        const isNext = !isCleared && idx === clampedCleared + 1;
+        node.classList.toggle('is-current', isCurrent);
+        node.classList.toggle('is-cleared', isCleared);
+        node.classList.toggle('is-next', isNext);
+        node.classList.toggle('is-locked', !isCleared && !isNext);
+      }
+
+      for (const line of this.frontierStepLines) {
+        const targetZone = Number(line.dataset.line ?? '1');
+        line.classList.toggle('is-lit', targetZone <= clampedCleared);
+      }
+    }
+
+    if (this.frontierShrineBuff) {
+      const nextBuff = state.activeBuffText?.trim() ?? '';
+      if (nextBuff !== this.lastFrontierBuffText) {
+        this.lastFrontierBuffText = nextBuff;
+        if (nextBuff) {
+          this.frontierShrineBuff.textContent = nextBuff;
+          this.frontierShrineBuff.hidden = false;
+        } else {
+          this.frontierShrineBuff.hidden = true;
+        }
+      }
+    }
+  }
+
+  /**
+   * RPG関所ミッションバナー（接近時またはルートタップ時）を差分更新
+   */
+  public updateFrontierMissionBanner(banner: FrontierMissionBannerState | null): void {
+    if (!this.frontierMissionBanner) return;
+
+    if (!banner || !banner.visible) {
+      this.dismissedMissionZone = '';
+      this.activeMissionZoneName = '';
+      if (this.lastMissionBannerVisible) {
+        this.lastMissionBannerVisible = false;
+        this.lastMissionBannerKey = '';
+        this.frontierMissionBanner.hidden = true;
+      }
+      return;
+    }
+
+    if (banner.zoneName !== this.activeMissionZoneName) {
+      this.activeMissionZoneName = banner.zoneName;
+      if (this.dismissedMissionZone && this.dismissedMissionZone !== banner.zoneName) {
+        this.dismissedMissionZone = '';
+      }
+    }
+
+    if (this.dismissedMissionZone === banner.zoneName) {
+      if (this.lastMissionBannerVisible) {
+        this.lastMissionBannerVisible = false;
+        this.frontierMissionBanner.hidden = true;
+      }
+      return;
+    }
+
+    let reqKey = '';
+    for (let i = 0; i < banner.requirements.length; i++) {
+      const req = banner.requirements[i];
+      if (!req) continue;
+      reqKey += `${req.icon}:${req.label}:${req.remaining}:${req.total}|`;
+    }
+
+    const fullKey = `${banner.zoneName}|${banner.guideName}|${banner.guideLine}|${banner.rewardText}|${banner.readyToClear ? 1 : 0}|${reqKey}`;
+
+    if (fullKey !== this.lastMissionBannerKey || !this.lastMissionBannerVisible) {
+      this.lastMissionBannerKey = fullKey;
+
+      if (this.frontierMissionGuide) {
+        this.frontierMissionGuide.textContent = banner.guideName;
+      }
+      if (this.frontierMissionZone) {
+        this.frontierMissionZone.textContent = banner.zoneName;
+      }
+      if (this.frontierMissionLine) {
+        const cleanLine = banner.guideLine.trim();
+        this.frontierMissionLine.textContent = cleanLine.startsWith('「') ? cleanLine : `「${cleanLine}」`;
+      }
+      if (this.frontierMissionReward) {
+        const cleanReward = banner.rewardText.trim();
+        if (cleanReward) {
+          this.frontierMissionReward.textContent = cleanReward.startsWith('🎁')
+            ? cleanReward
+            : `🎁 ${cleanReward}`;
+          this.frontierMissionReward.hidden = false;
+        } else {
+          this.frontierMissionReward.hidden = true;
+        }
+      }
+
+      this.frontierMissionBanner.classList.toggle('is-ready', banner.readyToClear);
+
+      if (this.frontierMissionReqs && reqKey !== this.lastMissionReqsKey) {
+        this.lastMissionReqsKey = reqKey;
+        const frag = document.createDocumentFragment();
+        for (const req of banner.requirements) {
+          const pill = document.createElement('span');
+          const done = req.remaining <= 0;
+          pill.className = done ? 'frontier-req-pill is-done' : 'frontier-req-pill';
+          pill.textContent = done
+            ? `✓ ${req.icon}${req.label}`
+            : `${req.icon} ${req.label} 残${req.remaining.toLocaleString('ja-JP')}`;
+          frag.appendChild(pill);
+        }
+        this.frontierMissionReqs.replaceChildren(frag);
+      }
+
+      if (!this.lastMissionBannerVisible) {
+        this.lastMissionBannerVisible = true;
+        this.frontierMissionBanner.hidden = false;
+        this.frontierMissionBanner.style.animation = 'none';
+        void this.frontierMissionBanner.offsetHeight;
+        this.frontierMissionBanner.style.animation = '';
+      }
+    }
+  }
+
+  /**
+   * RPG新エリア解放・到達アナウンスバナーを2.8秒間表示（操作非ブロック）
+   */
+  public showFrontierDiscoveryBanner(title: string, subtitle: string): void {
+    if (!this.frontierDiscoveryBanner) return;
+    const cleanTitle = title.trim();
+    const cleanSubtitle = subtitle.trim();
+    if (!cleanTitle) return;
+
+    if (this.frontierDiscoveryTitle) {
+      this.frontierDiscoveryTitle.textContent = cleanTitle;
+    }
+    if (this.frontierDiscoverySubtitle) {
+      this.frontierDiscoverySubtitle.textContent = cleanSubtitle;
+      this.frontierDiscoverySubtitle.hidden = !cleanSubtitle;
+    }
+
+    this.frontierDiscoveryBanner.hidden = false;
+    this.frontierDiscoveryBanner.style.animation = 'none';
+    void this.frontierDiscoveryBanner.offsetHeight;
+    this.frontierDiscoveryBanner.style.animation = '';
+
+    if (this.frontierDiscoveryTimer !== null) {
+      window.clearTimeout(this.frontierDiscoveryTimer);
+    }
+    this.frontierDiscoveryTimer = window.setTimeout(() => {
+      if (this.frontierDiscoveryBanner) {
+        this.frontierDiscoveryBanner.hidden = true;
+      }
+      this.frontierDiscoveryTimer = null;
+    }, 2800);
   }
 
   /** 解放時の豆知識トーストを排他キューで1件ずつ4秒間表示（操作は一切ブロックしない） */

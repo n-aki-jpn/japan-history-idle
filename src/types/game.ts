@@ -235,6 +235,106 @@ export interface QuizItem {
   explanation: string;
 }
 
+// --- RPGフロンティア開拓システム定義 ---
+
+/** フロンティア関所ミッションの種別 */
+export type FrontierMissionKind = 'deliver' | 'gather_and_deliver';
+
+/** フロンティア関所解放ミッション定義 */
+export interface FrontierMissionConfig {
+  kind: FrontierMissionKind;
+  currencyCost: number;
+  materials?: MaterialCostItem[];
+  requiredGatheredCount?: number;
+  requiredUnlockedPlots?: number;
+  objectiveLabel: string;
+}
+
+/** フロンティア区画内の宝箱定義（座標はゾーン中心からのワールド相対メートル） */
+export interface FrontierChestDef {
+  id: string;
+  localX: number;
+  localZ: number;
+  rewardCurrency: number;
+  rewardMaterial?: MaterialCostItem;
+  label: string;
+}
+
+/** フロンティア高価値採取ノードの見た目種別 */
+export type FrontierNodeKind =
+  | 'wild_hunt'
+  | 'ancient_tree'
+  | 'rich_ore'
+  | 'crystal_vein'
+  | 'relic_crate';
+
+/** フロンティア区画内の高価値採取ノード定義（座標はゾーン中心からのワールド相対メートル） */
+export interface FrontierNodeDef {
+  id: string;
+  localX: number;
+  localZ: number;
+  itemId: ItemId;
+  rewardMultiplier: number;
+  kind: FrontierNodeKind;
+}
+
+/** フロンティア祠・拠点バフの種別 */
+export type FrontierBuffKind = 'speed' | 'gather' | 'income';
+
+/** フロンティア区画内のバフ祠・キャンプ定義（座標はゾーン中心からのワールド相対メートル） */
+export interface FrontierShrineDef {
+  id: string;
+  localX: number;
+  localZ: number;
+  buffKind: FrontierBuffKind;
+  durationSec: number;
+  label: string;
+}
+
+/** 時代×区画ごとの3D関所ゲート外観スタイル */
+export type FrontierGateStyle =
+  | 'jomon_torii'
+  | 'jomon_megalith'
+  | 'jomon_sanctuary'
+  | 'edo_kido'
+  | 'edo_sekisho'
+  | 'edo_otemon'
+  | 'meiji_brick_arch'
+  | 'meiji_iron_gate'
+  | 'meiji_dome_gate'
+  | 'reiwa_holo_gate'
+  | 'reiwa_laser_gate'
+  | 'reiwa_stargate';
+
+/** 北進RPGフロンティア区画の静的マスタ定義 */
+export interface FrontierZoneConfig {
+  id: string;
+  eraId: EraId;
+  zoneIndex: 1 | 2 | 3;
+  name: string;
+  subtitle: string;
+  guideName: string;
+  guideLine: string;
+  clearLine: string;
+  gateStyle: FrontierGateStyle;
+  mission: FrontierMissionConfig;
+  rewardCurrency: number;
+  groundColor: number;
+  roadColor: number;
+  accentColor: number;
+  chests: FrontierChestDef[];
+  nodes: FrontierNodeDef[];
+  shrine: FrontierShrineDef;
+}
+
+/** フロンティア進行状態のセーブデータ構造 */
+export interface FrontierSaveState {
+  clearedZonesByEra?: Partial<Record<EraId, number>>;
+  gateRemainingCurrency?: Record<string, number>;
+  gateRemainingMaterials?: Record<string, Record<string, number>>;
+  openedChestIds?: string[];
+}
+
 // セーブデータ構造
 export interface SaveData {
   currentEraIndex: number;
@@ -254,4 +354,6 @@ export interface SaveData {
   plotRemainingMaterials?: Record<string, Record<string, number>>;
   stationStates?: Record<string, { input: number; output: number; secondaryInput?: number }>;
   playerCarriedItems?: ItemId[];
+  // --- RPGフロンティア進行データ ---
+  frontier?: FrontierSaveState;
 }

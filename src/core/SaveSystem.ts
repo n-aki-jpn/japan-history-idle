@@ -1,5 +1,5 @@
 import { ALL_ITEM_IDS } from '../data/items';
-import type { ItemId, SaveData } from '../types/game';
+import type { EraId, FrontierSaveState, ItemId, SaveData } from '../types/game';
 
 /**
  * 拡張セーブデータ（最高到達時代・サウンド／ハプティクス設定を含む）
@@ -21,6 +21,8 @@ export interface ExtendedSaveData extends SaveData {
 }
 
 const VALID_ITEM_ID_SET = new Set<string>(ALL_ITEM_IDS);
+const VALID_ERA_IDS: readonly EraId[] = ['jomon', 'edo', 'meiji', 'reiwa'];
+const VALID_ERA_ID_SET = new Set<string>(VALID_ERA_IDS);
 
 const SAVE_STORAGE_KEY = 'japan_history_automation_save_v1';
 const OFFLINE_MIN_SECONDS = 30;
@@ -105,6 +107,49 @@ function sanitizeItemIdArray(value: unknown): ItemId[] | undefined {
   return result;
 }
 
+/** フロンティア進行データの整合性を検証してサニタイズする（旧セーブ互換） */
+function sanitizeFrontierSaveState(value: unknown): FrontierSaveState | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const result: FrontierSaveState = {};
+
+  if (isPlainRecord(value.clearedZonesByEra)) {
+    const cleared: Partial<Record<EraId, number>> = {};
+    for (const [eraKey, rawCount] of Object.entries(value.clearedZonesByEra)) {
+      if (VALID_ERA_ID_SET.has(eraKey) && isFiniteNonNegativeNumber(rawCount)) {
+        cleared[eraKey as EraId] = Math.min(3, Math.floor(rawCount));
+      }
+    }
+    result.clearedZonesByEra = cleared;
+  }
+
+  if (isPlainRecord(value.gateRemainingCurrency)) {
+    const remainingCurrency: Record<string, number> = {};
+    for (const [zoneId, rawVal] of Object.entries(value.gateRemainingCurrency)) {
+      if (isFiniteNonNegativeNumber(rawVal)) {
+        remainingCurrency[zoneId] = rawVal;
+      }
+    }
+    result.gateRemainingCurrency = remainingCurrency;
+  }
+
+  const gateRemainingMaterials = sanitizeNestedNumberRecord(value.gateRemainingMaterials);
+  if (gateRemainingMaterials !== undefined) {
+    result.gateRemainingMaterials = gateRemainingMaterials;
+  }
+
+  if (Array.isArray(value.openedChestIds)) {
+    const uniqueChestIds = new Set<string>();
+    for (const rawId of value.openedChestIds) {
+      if (typeof rawId === 'string' && rawId.length > 0) {
+        uniqueChestIds.add(rawId);
+      }
+    }
+    result.openedChestIds = Array.from(uniqueChestIds);
+  }
+
+  return result;
+}
+
 /**
  * localStorage による自動セーブ＆オフライン放置収益計算システム
  */
@@ -177,6 +222,7 @@ export class SaveSystem {
       const plotRemainingMaterials = sanitizeNestedNumberRecord(parsed.plotRemainingMaterials);
       const stationStates = sanitizeStationStates(parsed.stationStates);
       const playerCarriedItems = sanitizeItemIdArray(parsed.playerCarriedItems);
+      const frontier = sanitizeFrontierSaveState(parsed.frontier);
 
       const microMissionIndex = isFiniteNonNegativeNumber(parsed.microMissionIndex)
         ? Math.floor(parsed.microMissionIndex)
@@ -217,6 +263,7 @@ export class SaveSystem {
         ...(plotRemainingMaterials !== undefined ? { plotRemainingMaterials } : {}),
         ...(stationStates !== undefined ? { stationStates } : {}),
         ...(playerCarriedItems !== undefined ? { playerCarriedItems } : {}),
+        ...(frontier !== undefined ? { frontier } : {}),
       };
     } catch {
       return null;
