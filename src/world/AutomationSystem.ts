@@ -999,14 +999,14 @@ export class AutomationSystem {
     for (let i = 0; i < n; i++) {
       const s = (i / n) * L;
       const ry = this.railPoint(s, pos, dir);
-      this.dummy.position.set(pos.x, -0.12, pos.z);
+      this.dummy.position.set(pos.x, 0.04, pos.z);
       this.dummy.rotation.set(0, ry, 0);
       this.dummy.scale.set(1, 1, 1);
       this.dummy.updateMatrix();
       this.sleeperMesh.setMatrixAt(i, this.dummy.matrix);
       for (let k = 0; k < 2; k++) {
         const off = k === 0 ? 0.36 : -0.36;
-        this.dummy.position.set(pos.x + dir.y * off, -0.04, pos.z - dir.x * off);
+        this.dummy.position.set(pos.x + dir.y * off, 0.09, pos.z - dir.x * off);
         this.dummy.updateMatrix();
         this.railMesh.setMatrixAt(i * 2 + k, this.dummy.matrix);
       }
@@ -2972,13 +2972,15 @@ export class AutomationSystem {
       const prevVZ = v.group.position.z;
 
       if (v.kind === 'canoe') {
-        v.clock += dt * 0.28 * sp;
+        v.clock += dt * 0.32 * sp;
         const halfExtent = this.era.mapHalfExtentTiles ?? 4;
         const R = this.era.id === 'jomon' ? Math.max(12.2, (halfExtent + 2.6) * TILE_SIZE) : 9.6;
-        const x = Math.cos(v.clock) * R;
-        const z = Math.sin(v.clock) * R;
+        const theta = Math.PI * 0.5 + Math.sin(v.clock) * (Math.PI * 0.34);
+        const dTheta = Math.cos(v.clock) * (Math.PI * 0.34);
+        const x = Math.cos(theta) * R;
+        const z = Math.sin(theta) * R;
         v.group.position.set(x, -0.3 + Math.sin(elapsed * 2.2) * 0.04, z);
-        v.group.rotation.y = Math.atan2(-Math.sin(v.clock), Math.cos(v.clock));
+        v.group.rotation.y = Math.atan2(-Math.sin(theta) * dTheta, Math.cos(theta) * dTheta);
         v.tickTimer += dt * sp;
         if (v.tickTimer >= 6 && v.acc >= 1) {
           v.tickTimer = 0;
@@ -3042,7 +3044,7 @@ export class AutomationSystem {
         }
         const dir = this.tmpDirA;
         const ry = this.railPoint(v.clock, this.tmpA, dir);
-        v.group.position.set(this.tmpA.x, -0.04, this.tmpA.z);
+        v.group.position.set(this.tmpA.x, 0.10, this.tmpA.z);
         v.group.rotation.y = ry;
         // 後続車両
         for (let c = 0; c < v.extra.length; c++) {
@@ -3050,7 +3052,7 @@ export class AutomationSystem {
           if (!holder) continue;
           const cp = this.tmpPosB;
           const cry = this.railPoint(v.clock - 1.55 - c * 1.5, cp, this.tmpDirB);
-          holder.position.set(cp.x, -0.04, cp.z);
+          holder.position.set(cp.x, 0.10, cp.z);
           holder.rotation.y = cry;
         }
         // 蒸気
