@@ -89,7 +89,7 @@ function mergeColoredGeometries(parts: ColoredSubGeometry[]): THREE.BufferGeomet
 
 /**
  * アイテム種別ごとのプロシージャル・ローポリ3Dジオメトリを生成する。
- * テクスチャ読み込みなしで視認性の高い頂点カラー形状を返す（全20種対応）。
+ * テクスチャ読み込みなしで視認性の高い頂点カラー形状を返す（全29種対応）。
  */
 export function createTypedItemGeometry(
   itemId: ItemId,
@@ -597,6 +597,238 @@ export function createTypedItemGeometry(
         { geometry: hub, color: 0x243447 },
         { geometry: sidePodL, color: 0x7e92a8 },
         { geometry: sidePodR, color: 0x7e92a8 }
+      );
+      break;
+    }
+
+    case 'clay_pot': {
+      // 縄文粘土・土器：くびれのある赤土の深鉢＋縄目模様の帯＋耳飾り
+      const body = new THREE.CylinderGeometry(0.115, 0.082, 0.145, 9);
+      const rim = new THREE.CylinderGeometry(0.135, 0.112, 0.042, 9);
+      rim.translate(0, 0.072, 0);
+      const cordBand = new THREE.CylinderGeometry(0.118, 0.112, 0.032, 9);
+      cordBand.translate(0, 0.012, 0);
+      const handleL = new THREE.BoxGeometry(0.036, 0.052, 0.036);
+      handleL.translate(-0.125, 0.072, 0);
+      const handleR = new THREE.BoxGeometry(0.036, 0.052, 0.036);
+      handleR.translate(0.125, 0.072, 0);
+
+      parts.push(
+        { geometry: body, color: def.primaryColor },
+        { geometry: rim, color: 0xd98c5b },
+        { geometry: cordBand, color: def.secondaryColor },
+        { geometry: handleL, color: def.secondaryColor },
+        { geometry: handleR, color: def.secondaryColor }
+      );
+      break;
+    }
+
+    case 'obsidian': {
+      // 黒曜石：漆黒の鋭利な火山ガラス片クラスター＋青灰色の光沢エッジ
+      const base = new THREE.DodecahedronGeometry(0.115, 0);
+      base.scale(1.25, 0.45, 1.0);
+      base.translate(0, -0.025, 0);
+
+      const bladeMain = new THREE.OctahedronGeometry(0.105, 0);
+      bladeMain.scale(0.65, 1.15, 0.45);
+      bladeMain.rotateZ(-0.22);
+      bladeMain.translate(-0.02, 0.035, 0);
+
+      const bladeSide = new THREE.OctahedronGeometry(0.085, 0);
+      bladeSide.scale(0.6, 1.0, 0.42);
+      bladeSide.rotateZ(0.35);
+      bladeSide.translate(0.095, 0.015, 0.03);
+
+      const edgeHighlight = new THREE.BoxGeometry(0.035, 0.11, 0.025);
+      edgeHighlight.rotateZ(-0.22);
+      edgeHighlight.translate(-0.045, 0.045, 0.028);
+
+      parts.push(
+        { geometry: base, color: 0x1a1d26 },
+        { geometry: bladeMain, color: def.primaryColor },
+        { geometry: bladeSide, color: 0x33394c },
+        { geometry: edgeHighlight, color: def.secondaryColor }
+      );
+      break;
+    }
+
+    case 'jade_magatama': {
+      // 翡翠の勾玉：麻布台座の上で輝くエメラルド色の湾曲勾玉＋穿孔ハイライト
+      const cloth = new THREE.BoxGeometry(0.34, 0.032, 0.24);
+      cloth.translate(0, -0.045, 0);
+
+      const head = new THREE.SphereGeometry(0.072, 8, 6);
+      head.scale(1.15, 0.72, 1.05);
+      head.translate(-0.055, 0.008, -0.015);
+
+      const curve = new THREE.SphereGeometry(0.056, 8, 6);
+      curve.scale(1.25, 0.68, 0.9);
+      curve.translate(0.035, 0.006, 0.025);
+
+      const tail = new THREE.ConeGeometry(0.042, 0.11, 6);
+      tail.rotateZ(-Math.PI / 2 - 0.35);
+      tail.scale(1.0, 0.68, 0.9);
+      tail.translate(0.11, 0.004, -0.015);
+
+      const beadHole = new THREE.CylinderGeometry(0.022, 0.022, 0.068, 8);
+      beadHole.translate(-0.058, 0.015, -0.015);
+
+      parts.push(
+        { geometry: cloth, color: 0xe9dec7 },
+        { geometry: head, color: def.primaryColor },
+        { geometry: curve, color: 0x25b562 },
+        { geometry: tail, color: def.primaryColor },
+        { geometry: beadHole, color: def.secondaryColor }
+      );
+      break;
+    }
+
+    case 'tea_leaf': {
+      // 宇治茶葉：竹籠トレイにこんもり盛られた新緑の茶葉束＋和紙の帯紐
+      const basket = new THREE.BoxGeometry(0.36, 0.042, 0.24);
+      basket.translate(0, -0.038, 0);
+
+      const moundA = new THREE.DodecahedronGeometry(0.105, 0);
+      moundA.scale(1.35, 0.56, 1.05);
+      moundA.translate(-0.04, 0.015, 0);
+
+      const moundB = new THREE.DodecahedronGeometry(0.09, 0);
+      moundB.scale(1.2, 0.58, 0.95);
+      moundB.translate(0.085, 0.012, 0.02);
+
+      const budAccent = new THREE.BoxGeometry(0.14, 0.026, 0.085);
+      budAccent.rotateY(0.4);
+      budAccent.translate(0.0, 0.056, -0.01);
+
+      parts.push(
+        { geometry: basket, color: 0xb88b4a },
+        { geometry: moundA, color: def.primaryColor },
+        { geometry: moundB, color: 0x3b8a24 },
+        { geometry: budAccent, color: def.secondaryColor }
+      );
+      break;
+    }
+
+    case 'ukiyoe_scroll': {
+      // 浮世絵版木：桜材の彫刻版木＋広げた和紙巻物＋藍色波模様＋軸棒
+      const woodBlock = new THREE.BoxGeometry(0.36, 0.052, 0.24);
+      woodBlock.translate(0, -0.028, 0);
+
+      const paper = new THREE.BoxGeometry(0.30, 0.018, 0.19);
+      paper.translate(0, 0.008, 0);
+
+      const waveInk = new THREE.BoxGeometry(0.22, 0.014, 0.11);
+      waveInk.translate(0.01, 0.018, 0.01);
+
+      const redSeal = new THREE.BoxGeometry(0.042, 0.016, 0.042);
+      redSeal.translate(-0.10, 0.019, -0.05);
+
+      const scrollRoll = new THREE.CylinderGeometry(0.036, 0.036, 0.24, 8);
+      scrollRoll.rotateX(Math.PI / 2);
+      scrollRoll.translate(-0.155, 0.025, 0);
+
+      parts.push(
+        { geometry: woodBlock, color: 0x9c6638 },
+        { geometry: paper, color: def.primaryColor },
+        { geometry: waveInk, color: def.secondaryColor },
+        { geometry: redSeal, color: 0xd9383a },
+        { geometry: scrollRoll, color: 0xe6cfa8 }
+      );
+      break;
+    }
+
+    case 'steam_gear': {
+      // 蒸気歯車：真鍮の円盤＋放射状の6枚歯＋鋼鉄の軸ハブ
+      const wheel = new THREE.CylinderGeometry(0.135, 0.135, 0.068, 12);
+      const hub = new THREE.CylinderGeometry(0.055, 0.055, 0.105, 8);
+      parts.push(
+        { geometry: wheel, color: def.primaryColor },
+        { geometry: hub, color: def.secondaryColor }
+      );
+      for (let t = 0; t < 3; t++) {
+        const bar = new THREE.BoxGeometry(0.35, 0.058, 0.058);
+        bar.rotateY((t * Math.PI) / 3);
+        parts.push({ geometry: bar, color: 0xe0ac4a });
+      }
+      break;
+    }
+
+    case 'gas_lamp': {
+      // ガス灯硝子：鋳鉄の台座と笠＋暖色に輝く硝子グローブ
+      const base = new THREE.CylinderGeometry(0.11, 0.13, 0.038, 8);
+      base.translate(0, -0.055, 0);
+
+      const globe = new THREE.CylinderGeometry(0.095, 0.085, 0.105, 8);
+      globe.translate(0, 0.01, 0);
+
+      const cap = new THREE.ConeGeometry(0.115, 0.052, 8);
+      cap.translate(0, 0.082, 0);
+
+      const ribA = new THREE.BoxGeometry(0.21, 0.105, 0.022);
+      ribA.translate(0, 0.01, 0);
+      const ribB = new THREE.BoxGeometry(0.022, 0.105, 0.21);
+      ribB.translate(0, 0.01, 0);
+
+      parts.push(
+        { geometry: base, color: def.secondaryColor },
+        { geometry: globe, color: def.primaryColor },
+        { geometry: cap, color: def.secondaryColor },
+        { geometry: ribA, color: 0x263240 },
+        { geometry: ribB, color: 0x263240 }
+      );
+      break;
+    }
+
+    case 'solar_crystal': {
+      // 太陽結晶：シアン枠の六角ベース＋黄金に輝く太陽光結晶プリズム群
+      const frame = new THREE.CylinderGeometry(0.16, 0.17, 0.042, 6);
+      frame.translate(0, -0.045, 0);
+
+      const mainPrism = new THREE.OctahedronGeometry(0.095, 0);
+      mainPrism.scale(0.9, 1.15, 0.9);
+      mainPrism.translate(0, 0.032, 0);
+
+      const sidePrismL = new THREE.OctahedronGeometry(0.068, 0);
+      sidePrismL.scale(0.8, 1.0, 0.8);
+      sidePrismL.rotateZ(0.32);
+      sidePrismL.translate(-0.10, 0.01, 0.02);
+
+      const sidePrismR = new THREE.OctahedronGeometry(0.068, 0);
+      sidePrismR.scale(0.8, 1.0, 0.8);
+      sidePrismR.rotateZ(-0.32);
+      sidePrismR.translate(0.10, 0.01, -0.02);
+
+      parts.push(
+        { geometry: frame, color: def.secondaryColor },
+        { geometry: mainPrism, color: def.primaryColor },
+        { geometry: sidePrismL, color: 0xffd95a },
+        { geometry: sidePrismR, color: 0xff9f1c }
+      );
+      break;
+    }
+
+    case 'quantum_core': {
+      // 量子コア：ダークベース＋中央バイオレット八面体＋交差するネオンミント制御リング
+      const pedestal = new THREE.CylinderGeometry(0.135, 0.15, 0.038, 8);
+      pedestal.translate(0, -0.055, 0);
+
+      const core = new THREE.OctahedronGeometry(0.082, 0);
+      core.translate(0, 0.022, 0);
+
+      const ringA = new THREE.TorusGeometry(0.115, 0.016, 6, 12);
+      ringA.rotateX(Math.PI / 3);
+      ringA.translate(0, 0.022, 0);
+
+      const ringB = new THREE.TorusGeometry(0.115, 0.016, 6, 12);
+      ringB.rotateY(Math.PI / 3);
+      ringB.rotateX(-Math.PI / 4);
+      ringB.translate(0, 0.022, 0);
+
+      parts.push(
+        { geometry: pedestal, color: 0x202738 },
+        { geometry: core, color: def.primaryColor },
+        { geometry: ringA, color: def.secondaryColor },
+        { geometry: ringB, color: 0x62f2ff }
       );
       break;
     }

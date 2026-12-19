@@ -1002,7 +1002,8 @@ export class IslandWorld {
     const mountainMat = this.palette.toon(`ml_mountain_${id}`, mountainColor);
 
     // 1a. プレイ可能ステージと段差なく直結する広大な連続本土平地エプロン（上面 y = +0.005、タイル上面 y = +0.02 とシームレス）
-    const apronDepth = 260;
+    // エリア2〜9（北進フロンティア渓谷）とその奥の連山・富士山までシームレスに支える奥行 420
+    const apronDepth = 420;
     const apronGeo = this.cachedGeo('ml_apron_flat', () => new THREE.BoxGeometry(520, 0.56, apronDepth));
     const apronMesh = new THREE.Mesh(apronGeo, flatLandMat);
     apronMesh.position.set(0, -0.275, coastZ - apronDepth * 0.5);
@@ -1046,13 +1047,15 @@ export class IslandWorld {
     this.rootGroup.add(capeCliffInst, capeTopInst);
     this.extraInstancedMeshes.push(capeCliffInst, capeTopInst);
 
-    // 1c. 中景丘陵＆奥地台地（20個・地平線へなだらかにせり上がる緑の段丘。北部フロンティア渓谷は左右から挟み込む）
+    // 1c. 中景丘陵＆奥地台地（20個＋渓谷両翼10個・地平線へなだらかにせり上がる緑の段丘。北部フロンティア渓谷は左右から挟み込む）
     const frontierSouthZ = -(M + 1.4) * TILE_SIZE;
-    const frontierNorthZ = -(M + 33) * TILE_SIZE;
-    const midSlots = 20;
+    const frontierNorthZ = -(M + 62) * TILE_SIZE;
+    const baseMidSlots = 20;
+    const valleyHillSlots = 10;
+    const midSlots = baseMidSlots + valleyHillSlots;
     const midInst = new THREE.InstancedMesh(discGeo, hillMat, midSlots);
-    for (let i = 0; i < midSlots; i++) {
-      const t = i / (midSlots - 1);
+    for (let i = 0; i < baseMidSlots; i++) {
+      const t = i / (baseMidSlots - 1);
       const ang = THREE.MathUtils.lerp(startAng - 0.04, endAng + 0.04, t);
       const rDisk = 24 + hash01(i * 7.3 + 11) * 9;
       const dist = shoreR + 28 + rDisk * 0.72 + hash01(i * 2.9 + 5) * 14;
@@ -1071,6 +1074,23 @@ export class IslandWorld {
       this.dummy.scale.set(rx, h, rz);
       this.dummy.updateMatrix();
       midInst.setMatrixAt(i, this.dummy.matrix);
+    }
+    // 渓谷両翼の連なる中景丘陵（エリア2〜9の左右背後に奥行きを演出）
+    for (let j = 0; j < valleyHillSlots; j++) {
+      const side = j % 2 === 0 ? -1 : 1;
+      const row = Math.floor(j / 2);
+      const t = (row + 0.5) / (valleyHillSlots / 2);
+      const rDisk = 15 + hash01(j * 9.1 + 71) * 7;
+      const rx = rDisk * 1.05;
+      const rz = rDisk * 1.15;
+      const h = 3.2 + hash01(j * 5.7 + 43) * 4.6;
+      const hx = side * (32 + rx * 0.85 + hash01(j * 3.3 + 19) * 6);
+      const hz = THREE.MathUtils.lerp(frontierSouthZ - 14, frontierNorthZ + 6, t);
+      this.dummy.position.set(hx, h * 0.5 - 0.5, hz);
+      this.dummy.rotation.set(0, j * 0.7, 0);
+      this.dummy.scale.set(rx, h, rz);
+      this.dummy.updateMatrix();
+      midInst.setMatrixAt(baseMidSlots + j, this.dummy.matrix);
     }
     midInst.instanceMatrix.needsUpdate = true;
     this.rootGroup.add(midInst);
@@ -1131,7 +1151,7 @@ export class IslandWorld {
   private buildMainlandBridgesAndRoads(M: number, _shoreR: number): void {
     const id = this.era.id;
     const roadStart = (M + 0.45) * TILE_SIZE;
-    const outerRoadLen = 120;
+    const outerRoadLen = 220;
     const roadZ = roadStart + outerRoadLen * 0.5;
 
     const roadMat = this.palette.toon(
@@ -1180,11 +1200,11 @@ export class IslandWorld {
       }
 
       // 沿道にかがり火／石灯籠／ガス灯／ネオン街灯を点々と配置し、奥行き感を強調
-      // ※北軸はフロンティア渓谷回廊内に専用門・灯籠を配置するため、渓谷区間（pz <= (M+33.5)*TILE_SIZE）はスキップ
+      // ※北軸はフロンティア渓谷回廊内に専用門・灯籠を配置するため、渓谷区間（pz <= (M+62.5)*TILE_SIZE）はスキップ
       const isNorthAxis = Math.abs(angle + Math.PI * 0.5) < 0.01;
       for (let d = 0; d < 7; d++) {
         const pz = markerStart + d * 8.5;
-        if (isNorthAxis && pz <= (M + 33.5) * TILE_SIZE) continue;
+        if (isNorthAxis && pz <= (M + 62.5) * TILE_SIZE) continue;
         if (id === 'meiji' && Math.abs(pz - (M + 2.6) * TILE_SIZE) < 1.8) continue;
         for (const sx of [-2.15, 2.15]) {
           const post = new THREE.Mesh(postGeo, postMat);
@@ -1216,7 +1236,7 @@ export class IslandWorld {
 
     // プレイ可能領域・拡張パッド・北部フロンティア渓谷・南側港湾・幹線道路・メガモニュメント・鉄道高架との干渉判定
     const frontierSouthZ = -(M + 1.4) * TILE_SIZE;
-    const frontierNorthZ = -(M + 33) * TILE_SIZE;
+    const frontierNorthZ = -(M + 62) * TILE_SIZE;
     const megaBx = -(M + 5.8) * TILE_SIZE;
     const megaBz = id === 'reiwa' ? -(M + 3.4) * TILE_SIZE : -(M + 2.2) * TILE_SIZE;
     const neMegaBx = (M + 5.2) * TILE_SIZE;
@@ -1224,7 +1244,7 @@ export class IslandWorld {
 
     const isBlockedByCorridor = (x: number, z: number): boolean => {
       if (Math.abs(x) < padHalf && Math.abs(z) < padHalf) return true;
-      // 北部RPGフロンティア渓谷回廊（x ∈ [-17.5, +17.5], z ∈ [-(M+33)*TILE_SIZE, -(M+1.4)*TILE_SIZE]）を完全クリア
+      // 北部RPGフロンティア渓谷回廊（x ∈ [-17.5, +17.5], z ∈ [-(M+62)*TILE_SIZE, -(M+1.4)*TILE_SIZE]）を完全クリア
       if (Math.abs(x) <= 17.5 && z <= frontierSouthZ && z >= frontierNorthZ) return true;
       if (z > coastZ && Math.abs(x) < (M + 2.6) * TILE_SIZE) return true;
       if (x > (M + 1.5) * TILE_SIZE && z > (M + 1.5) * TILE_SIZE) return true;
@@ -1498,7 +1518,7 @@ export class IslandWorld {
     isBlocked: (x: number, z: number) => boolean
   ): void {
     const id = this.era.id;
-    const rows = 20;
+    const rows = 36;
     const slots: { x: number; z: number; side: number; seed: number }[] = [];
 
     for (let i = 0; i < rows; i++) {
@@ -1507,7 +1527,7 @@ export class IslandWorld {
       for (const side of [-1, 1]) {
         for (let tier = 0; tier < 2; tier++) {
           const seed = i * 17 + (side > 0 ? 73 : 19) + tier * 131;
-          const x = side * (19.0 + tier * 5.2 + hash01(seed * 1.7) * 3.8);
+          const x = side * (18.4 + tier * 5.8 + hash01(seed * 1.7) * 4.2);
           const z = baseZ + (hash01(seed * 2.3) - 0.5) * 3.2;
           if (!isBlocked(x, z)) {
             slots.push({ x, z, side, seed });
@@ -1673,11 +1693,12 @@ export class IslandWorld {
     const id = this.era.id;
     const M = this.era.mapHalfExtentTiles;
 
-    // 1. 北西地平線にそびえる雪化粧の霊峰・富士山（約34m級・本土の連山と一体化）
-    const fujiDist = (M + 16.5) * TILE_SIZE;
+    // 1. 北西地平線にそびえる雪化粧の霊峰・富士山（エリア9の奥に雄大にそびえ立つ配置）
+    const fujiX = -(M + 34) * TILE_SIZE;
+    const fujiZ = -(M + 64) * TILE_SIZE;
     const fuji = new THREE.Group();
-    fuji.position.set(-fujiDist, -0.45, -fujiDist);
-    fuji.scale.setScalar(1.36);
+    fuji.position.set(fujiX, -0.45, fujiZ);
+    fuji.scale.setScalar(1.48);
 
     const fujiFootColor =
       id === 'jomon' ? 0x3b8444 : id === 'edo' ? 0x2c4b7a : id === 'meiji' ? 0x4c4c6d : 0x263f78;

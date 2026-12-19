@@ -1,11 +1,20 @@
 import { ALL_ITEM_IDS } from '../data/items';
-import type { EraId, FrontierSaveState, ItemId, SaveData } from '../types/game';
+import type {
+  AppSettings,
+  EraId,
+  FrontierSaveState,
+  ItemId,
+  SaveData,
+  SaveSummary,
+  TargetFps,
+} from '../types/game';
 
 /**
- * 拡張セーブデータ（最高到達時代・サウンド／ハプティクス設定を含む）
+ * 拡張セーブデータ（最高到達時代・FPS／サウンド／ハプティクス設定を含む）
  */
 export interface ExtendedSaveData extends SaveData {
   highestEraIndex: number;
+  targetFps: TargetFps;
   soundEnabled: boolean;
   hapticsEnabled: boolean;
   playerGatherPowerLevel: number;
@@ -20,13 +29,28 @@ export interface ExtendedSaveData extends SaveData {
   playerCarriedItems?: ItemId[];
 }
 
+export type { AppSettings, SaveSummary, TargetFps };
+
 const VALID_ITEM_ID_SET = new Set<string>(ALL_ITEM_IDS);
 const VALID_ERA_IDS: readonly EraId[] = ['jomon', 'edo', 'meiji', 'reiwa'];
 const VALID_ERA_ID_SET = new Set<string>(VALID_ERA_IDS);
+const MAX_ERA_INDEX = VALID_ERA_IDS.length - 1;
+const MAX_FRONTIER_AREAS = 9;
 
 const SAVE_STORAGE_KEY = 'japan_history_automation_save_v1';
+const SETTINGS_STORAGE_KEY = 'japan_history_settings_v1';
 const OFFLINE_MIN_SECONDS = 30;
 const OFFLINE_MAX_SECONDS = 28800; // 最大8時間
+
+const DEFAULT_APP_SETTINGS: AppSettings = {
+  targetFps: 60,
+  soundEnabled: true,
+  hapticsEnabled: true,
+};
+
+function sanitizeTargetFps(value: unknown, fallback: TargetFps = 60): TargetFps {
+  return value === 30 || value === 60 ? value : fallback;
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -107,7 +131,7 @@ function sanitizeItemIdArray(value: unknown): ItemId[] | undefined {
   return result;
 }
 
-/** フロンティア進行データの整合性を検証してサニタイズする（旧セーブ互換） */
+/** フロンティア進行データの整合性を検証してサニタイズする（旧セーブ互換・9エリア対応） */
 function sanitizeFrontierSaveState(value: unknown): FrontierSaveState | undefined {
   if (!isPlainRecord(value)) return undefined;
   const result: FrontierSaveState = {};
@@ -116,10 +140,20 @@ function sanitizeFrontierSaveState(value: unknown): FrontierSaveState | undefine
     const cleared: Partial<Record<EraId, number>> = {};
     for (const [eraKey, rawCount] of Object.entries(value.clearedZonesByEra)) {
       if (VALID_ERA_ID_SET.has(eraKey) && isFiniteNonNegativeNumber(rawCount)) {
-        cleared[eraKey as EraId] = Math.min(3, Math.floor(rawCount));
+        cleared[eraKey as EraId] = Math.min(MAX_FRONTIER_AREAS, Math.floor(rawCount));
       }
     }
     result.clearedZonesByEra = cleared;
+  }
+
+  if (Array.isArray(value.talkedVillagerZoneIds)) {
+    const uniqueTalked = new Set<string>();
+    for (const rawId of value.talkedVillagerZoneIds) {
+      if (typeof rawId === 'string' && rawId.length > 0) {
+        uniqueTalked.add(rawId);
+      }
+    }
+    result.talkedVillagerZoneIds = Array.from(uniqueTalked);
   }
 
   if (isPlainRecord(value.gateRemainingCurrency)) {
@@ -147,6 +181,31 @@ function sanitizeFrontierSaveState(value: unknown): FrontierSaveState | undefine
     result.openedChestIds = Array.from(uniqueChestIds);
   }
 
+  if (Array.isArray(value.unlockedEraIndices)) {
+    const uniqueEras = new Set<number>([0]);
+    for (const rawEraIdx of value.unlockedEraIndices) {
+      if (typeof rawEraIdx === 'number' && Number.isFinite(rawEraIdx)) {
+        const clamped = Math.max(0, Math.min(MAX_ERA_INDEX, Math.floor(rawEraIdx)));
+        uniqueEras.add(clamped);
+      }
+    }
+    result.unlockedEraIndices = Array.from(uniqueEras).sort((a, b) => a - b);
+  } else {
+    // 旧セーブ互換：エリア9クリア済みの時代があれば次時代も解放済みとして復元
+    const derived = new Set<number>([0]);
+    if (result.clearedZonesByEra) {
+      for (let i = 0; i < VALID_ERA_IDS.length; i++) {
+        const eraId = VALID_ERA_IDS[i];
+        if (!eraId) continue;
+        const clearedCount = result.clearedZonesByEra[eraId] ?? 0;
+        if (clearedCount >= MAX_FRONTIER_AREAS && i + 1 <= MAX_ERA_INDEX) {
+          derived.add(i + 1);
+        }
+      }
+    }
+    result.unlockedEraIndices = Array.from(derived).sort((a, b) => a - b);
+  }
+
   return result;
 }
 
@@ -154,6 +213,85 @@ function sanitizeFrontierSaveState(value: unknown): FrontierSaveState | undefine
  * localStorage による自動セーブ＆オフライン放置収益計算システム
  */
 export class SaveSystem {
+  /** 独立した設定ストレージ（japan_history_settings_v1）からFPS・サウンド・振動設定を読み込む */
+  public static loadSettings(): AppSettings {
+    try {
+      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (!raw) return { ...DEFAULT_APP_SETTINGS };
+      const parsed: unknown = JSON.parse(raw);
+      if (!isPlainRecord(parsed)) return { ...DEFAULT_APP_SETTINGS };
+      return {
+        targetFps: sanitizeTargetFps(parsed.targetFps, DEFAULT_APP_SETTINGS.targetFps),
+        soundEnabled:
+          typeof parsed.soundEnabled === 'boolean'
+            ? parsed.soundEnabled
+            : DEFAULT_APP_SETTINGS.soundEnabled,
+        hapticsEnabled:
+          typeof parsed.hapticsEnabled === 'boolean'
+            ? parsed.hapticsEnabled
+            : DEFAULT_APP_SETTINGS.hapticsEnabled,
+      };
+    } catch {
+      return { ...DEFAULT_APP_SETTINGS };
+    }
+  }
+
+  /** 独立した設定ストレージ（japan_history_settings_v1）へFPS・サウンド・振動設定を保存する */
+  public static saveSettings(settings: AppSettings): void {
+    try {
+      const sanitized: AppSettings = {
+        targetFps: sanitizeTargetFps(settings.targetFps, DEFAULT_APP_SETTINGS.targetFps),
+        soundEnabled: Boolean(settings.soundEnabled),
+        hapticsEnabled: Boolean(settings.hapticsEnabled),
+      };
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(sanitized));
+    } catch {
+      // 容量上限やプライベートブラウズ制限時は無音でスキップ
+    }
+  }
+
+  /** 有効なセーブデータが存在するかを判定する（タイトル画面「続きから始める」用） */
+  public static hasSavedGame(): boolean {
+    return SaveSystem.getSaveSummary() !== null;
+  }
+
+  /** タイトル画面向けに現在のセーブデータの要約情報を返す */
+  public static getSaveSummary(): SaveSummary | null {
+    const saved = new SaveSystem().load();
+    if (!saved) return null;
+    const eraIndex = Math.max(0, Math.min(MAX_ERA_INDEX, Math.floor(saved.currentEraIndex)));
+    const eraId = VALID_ERA_IDS[eraIndex] ?? 'jomon';
+    const clearedAreas = Math.max(
+      0,
+      Math.min(MAX_FRONTIER_AREAS, Math.floor(saved.frontier?.clearedZonesByEra?.[eraId] ?? 0))
+    );
+    return {
+      eraIndex,
+      clearedAreas,
+      currency: Math.max(0, Math.floor(saved.currency)),
+    };
+  }
+
+  /** インスタンス経由でも設定読み込み可能にするラッパー */
+  public loadSettings(): AppSettings {
+    return SaveSystem.loadSettings();
+  }
+
+  /** インスタンス経由でも設定保存可能にするラッパー */
+  public saveSettings(settings: AppSettings): void {
+    SaveSystem.saveSettings(settings);
+  }
+
+  /** インスタンス経由でもセーブ存在判定可能にするラッパー */
+  public hasSavedGame(): boolean {
+    return SaveSystem.hasSavedGame();
+  }
+
+  /** インスタンス経由でもセーブ要約取得可能にするラッパー */
+  public getSaveSummary(): SaveSummary | null {
+    return SaveSystem.getSaveSummary();
+  }
+
   /** セーブデータを読み込み、型・整合性を検証して返す（破損・未保存時は null） */
   public load(): ExtendedSaveData | null {
     try {
@@ -196,15 +334,23 @@ export class SaveSystem {
         return null;
       }
 
-      const eraIdx = Math.floor(currentEraIndex);
+      const eraIdx = Math.max(0, Math.min(MAX_ERA_INDEX, Math.floor(currentEraIndex)));
       const rawHighest = parsed.highestEraIndex;
       const highestEraIndex =
         typeof rawHighest === 'number' && Number.isFinite(rawHighest) && rawHighest >= eraIdx
-          ? Math.floor(rawHighest)
+          ? Math.min(MAX_ERA_INDEX, Math.floor(rawHighest))
           : eraIdx;
 
-      const soundEnabled = typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true;
-      const hapticsEnabled = typeof parsed.hapticsEnabled === 'boolean' ? parsed.hapticsEnabled : true;
+      const standaloneSettings = SaveSystem.loadSettings();
+      const targetFps = sanitizeTargetFps(parsed.targetFps, standaloneSettings.targetFps);
+      const soundEnabled =
+        typeof parsed.soundEnabled === 'boolean'
+          ? parsed.soundEnabled
+          : standaloneSettings.soundEnabled;
+      const hapticsEnabled =
+        typeof parsed.hapticsEnabled === 'boolean'
+          ? parsed.hapticsEnabled
+          : standaloneSettings.hapticsEnabled;
 
       // 旧セーブデータとの後方互換のため、未定義や不正値は Lv1 にフォールバック
       const rawGatherPower = parsed.playerGatherPowerLevel;
@@ -253,6 +399,7 @@ export class SaveSystem {
         aiAutoUpgradeEnabled,
         lastSavedTimestamp,
         highestEraIndex,
+        targetFps,
         soundEnabled,
         hapticsEnabled,
         ...(microMissionIndex !== undefined ? { microMissionIndex } : {}),

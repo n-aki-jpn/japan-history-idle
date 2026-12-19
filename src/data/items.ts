@@ -10,31 +10,40 @@ export interface ItemDefinition {
   stackHeight: number;
 }
 
-/** 全アイテムID一覧（InstancedMesh プール生成順） */
+/** 全アイテムID一覧（InstancedMesh プール生成順・全29種） */
 export const ALL_ITEM_IDS: readonly ItemId[] = [
   'raw_meat',
   'cooked_meat',
   'log',
   'lumber',
+  'clay_pot',
+  'obsidian',
+  'jade_magatama',
   'fish',
   'iron_ore',
   'charcoal',
   'katana',
   'raw_stone',
   'roof_tile',
+  'tea_leaf',
+  'ukiyoe_scroll',
   'cocoon',
   'coal',
   'raw_silk',
   'brick_steel',
+  'steam_gear',
+  'gas_lamp',
   'rare_metal',
   'energy_cell',
   'ai_chip',
   'smart_ev',
   'precision_unit',
+  'solar_crystal',
+  'quantum_core',
   'crop',
 ] as const;
 
-/** アイテムIDごとの定義テーブル（全4時代・20種） */
+/** アイテムIDごとの定義テーブル（全4時代・29種） */
 export const ITEM_DEFS: Record<ItemId, ItemDefinition> = {
   raw_meat: {
     id: 'raw_meat',
@@ -67,6 +76,30 @@ export const ITEM_DEFS: Record<ItemId, ItemDefinition> = {
     primaryColor: 0xe6c387,
     secondaryColor: 0x6b4223,
     stackHeight: 0.13,
+  },
+  clay_pot: {
+    id: 'clay_pot',
+    name: '縄文粘土',
+    icon: '🏺',
+    primaryColor: 0xc97b4b,
+    secondaryColor: 0x7d4524,
+    stackHeight: 0.16,
+  },
+  obsidian: {
+    id: 'obsidian',
+    name: '黒曜石',
+    icon: '🖤',
+    primaryColor: 0x262936,
+    secondaryColor: 0x6b7aa1,
+    stackHeight: 0.15,
+  },
+  jade_magatama: {
+    id: 'jade_magatama',
+    name: '翡翠の勾玉',
+    icon: '💚',
+    primaryColor: 0x2ecc71,
+    secondaryColor: 0xd4fff0,
+    stackHeight: 0.14,
   },
   fish: {
     id: 'fish',
@@ -116,6 +149,22 @@ export const ITEM_DEFS: Record<ItemId, ItemDefinition> = {
     secondaryColor: 0xa5b1bd,
     stackHeight: 0.14,
   },
+  tea_leaf: {
+    id: 'tea_leaf',
+    name: '宇治茶葉',
+    icon: '🍵',
+    primaryColor: 0x4ea832,
+    secondaryColor: 0xd8f5b8,
+    stackHeight: 0.14,
+  },
+  ukiyoe_scroll: {
+    id: 'ukiyoe_scroll',
+    name: '浮世絵版木',
+    icon: '📜',
+    primaryColor: 0xf2dec0,
+    secondaryColor: 0x2b6cb0,
+    stackHeight: 0.14,
+  },
   cocoon: {
     id: 'cocoon',
     name: '繭',
@@ -147,6 +196,22 @@ export const ITEM_DEFS: Record<ItemId, ItemDefinition> = {
     primaryColor: 0xb84635,
     secondaryColor: 0x7c8a99,
     stackHeight: 0.15,
+  },
+  steam_gear: {
+    id: 'steam_gear',
+    name: '蒸気歯車',
+    icon: '⚙️',
+    primaryColor: 0xc9963b,
+    secondaryColor: 0x5c6670,
+    stackHeight: 0.14,
+  },
+  gas_lamp: {
+    id: 'gas_lamp',
+    name: 'ガス灯硝子',
+    icon: '🏮',
+    primaryColor: 0xffe066,
+    secondaryColor: 0x3b4d61,
+    stackHeight: 0.16,
   },
   rare_metal: {
     id: 'rare_metal',
@@ -187,6 +252,22 @@ export const ITEM_DEFS: Record<ItemId, ItemDefinition> = {
     primaryColor: 0xc7d6e6,
     secondaryColor: 0x29d4ff,
     stackHeight: 0.14,
+  },
+  solar_crystal: {
+    id: 'solar_crystal',
+    name: '太陽結晶',
+    icon: '☀️',
+    primaryColor: 0xffb830,
+    secondaryColor: 0x38d9ff,
+    stackHeight: 0.15,
+  },
+  quantum_core: {
+    id: 'quantum_core',
+    name: '量子コア',
+    icon: '🔮',
+    primaryColor: 0x9b5cff,
+    secondaryColor: 0x32ffd2,
+    stackHeight: 0.16,
   },
   crop: {
     id: 'crop',

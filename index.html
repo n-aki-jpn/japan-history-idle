@@ -12,165 +12,111 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link
       rel="icon"
-      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌾</text></svg>"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⛩️</text></svg>"
     />
-    <title>日本史オートメーション</title>
+    <title>日本史フロンティアRPG</title>
   </head>
   <body>
     <div id="game-root" data-era="jomon">
       <!-- 2.5D アイソメトリック WebGL キャンバス -->
-      <canvas id="game-canvas" aria-label="日本史オートメーション ゲーム画面"></canvas>
+      <canvas id="game-canvas" aria-label="日本史フロンティアRPG ゲーム画面"></canvas>
 
       <!-- 画面全域で即座に反応するタッチ・ポインター入力レイヤー -->
       <div id="touch-layer"></div>
 
-      <!-- 時代進化の光のフラッシュ -->
+      <!-- 時代ワープ時の光のフラッシュ -->
       <div id="era-flash" aria-hidden="true"></div>
 
       <!-- 歴史ラッシュ・フィーバー中の外周ゴールドグロー -->
       <div id="rush-vignette" class="rush-vignette" aria-hidden="true"></div>
 
-      <!-- セーフエリア対応 9:16 HUD オーバーレイ -->
-      <div id="hud" role="region" aria-label="ゲームステータス">
-        <!-- 上部HUD：飛び出しメダルアイコン＆実時間レート付きの3ピル構成 -->
-        <header id="hud-top">
-          <div class="hud-pill hud-currency" id="currency-pill" title="所持通貨">
-            <span class="hud-icon" id="currency-icon" aria-hidden="true"></span>
-            <div class="hud-stat-group">
-              <div class="hud-label-row">
-                <span class="hud-label" id="currency-label">お米</span>
-                <span class="hud-rate" id="currency-rate" hidden>+0/s</span>
+      <!-- ====================================================================
+           超ミニマル・ゲーム中HUD（何をすればエリアクリアかだけに絞った清潔な構成）
+           ==================================================================== -->
+      <div id="hud" role="region" aria-label="ゲームステータス" hidden>
+        <!-- 上部：唯一のミニマル目標バー -->
+        <header id="minimal-hud-bar" class="minimal-hud-bar" aria-label="エリア目標とステータス">
+          <div class="minimal-hud-top-row">
+            <div class="minimal-area-tag" id="minimal-area-tag">縄文 1/9：はじまりの貝塚村</div>
+
+            <div class="minimal-top-controls">
+              <div class="minimal-stat-chip" id="currency-pill" title="所持通貨">
+                <span id="currency-icon-text" aria-hidden="true">🌾</span>
+                <span id="currency-value" class="minimal-stat-num">0</span>
               </div>
-              <div class="hud-value-row">
-                <span class="hud-value" id="currency-value">0</span>
-                <span class="hud-unit" id="currency-unit">俵</span>
-              </div>
+
+              <button
+                type="button"
+                class="minimal-stat-chip minimal-bag-btn"
+                id="carry-pill"
+                title="タップで荷物を換金整理"
+                aria-label="運搬中の荷物（タップで整理）"
+                aria-expanded="false"
+              >
+                <span id="carry-icon-text" aria-hidden="true">🎒</span>
+                <span id="carry-value" class="minimal-stat-num">0/5</span>
+              </button>
+
+              <button
+                type="button"
+                id="open-warp-screen-btn"
+                class="minimal-icon-btn"
+                aria-label="時代ワープ＆冒険マップを開く"
+                title="時代ワープ＆冒険マップ"
+              >
+                🗺️
+              </button>
+
+              <button
+                type="button"
+                id="settings-btn"
+                class="minimal-icon-btn"
+                aria-label="設定を開く"
+                title="設定"
+              >
+                ⚙️
+              </button>
             </div>
           </div>
 
-          <button type="button" class="hud-pill hud-carry" id="carry-pill" title="タップで背中の荷物を換金整理" aria-label="運搬中の資源（タップで整理）" aria-expanded="false">
-            <span class="hud-icon" id="carry-icon" aria-hidden="true"></span>
-            <div class="hud-stat-group">
-              <span class="hud-label">背中</span>
-              <div class="hud-value-row">
-                <span class="hud-value" id="carry-value">0/5</span>
-                <span class="carry-max-badge" id="carry-max-badge" hidden>MAX!</span>
-              </div>
-              <div class="carry-mini-track" aria-hidden="true">
-                <div class="carry-mini-fill" id="carry-mini-fill"></div>
-              </div>
+          <div class="minimal-objective-row">
+            <div id="minimal-objective-text" class="minimal-objective-text">
+              💬 村長に話しかけよう
             </div>
-          </button>
+            <div id="minimal-objective-reqs" class="minimal-objective-reqs" hidden></div>
+          </div>
 
-          <div class="hud-era-card" id="era-card">
-            <div class="era-header-row">
-              <span class="era-badge" id="era-level">LV.1</span>
-              <span class="era-name" id="era-name">縄文・弥生</span>
-            </div>
-            <div class="era-progress-track" aria-label="時代開拓進捗">
-              <div class="era-progress-fill" id="era-progress-fill"></div>
-              <span class="era-evolve-tick" aria-hidden="true"></span>
-            </div>
-            <div class="era-progress-meta">
-              <span>開拓率</span>
-              <span id="era-progress-text">0%</span>
-            </div>
+          <div class="minimal-progress-track" aria-hidden="true">
+            <div id="minimal-objective-progress-fill" class="minimal-progress-fill"></div>
           </div>
         </header>
 
-        <!-- 背中ピルタップで開くワンタップ荷物整理（換金して空にする）バー -->
+        <!-- 荷物チップタップで開くワンタップ荷物整理バー -->
         <div id="carry-recycle-bar" class="carry-recycle-bar" role="region" aria-label="荷物の換金整理" hidden>
           <span id="carry-recycle-summary" class="carry-recycle-summary">🎒 荷物を整理</span>
           <button type="button" id="carry-recycle-confirm" class="carry-recycle-confirm">♻️ 空にする</button>
           <button type="button" id="carry-recycle-cancel" class="carry-recycle-cancel" aria-label="閉じる">×</button>
         </div>
 
-        <!-- 偉人バフ表示＆祠バフ＆天候＆AI自動経営トグル -->
-        <div id="hud-subtop">
-          <div id="buff-badges" aria-label="発動中の偉人バフ"></div>
-          <span id="frontier-shrine-buff" class="frontier-shrine-buff" role="status" hidden></span>
-          <span id="weather-chip" class="weather-chip" hidden></span>
-          <button type="button" id="ai-auto-btn" class="ai-auto-btn" hidden>🤖 AI自動経営: OFF</button>
-        </div>
-
-        <!-- RPG開拓ルート進捗ストリップ（タップで次の関所ミッションを表示・誘導） -->
+        <!-- 9エリア制覇時の時代ワープ案内バナー（非ブロック・ワンタップでワープ画面へ） -->
         <button
           type="button"
-          id="frontier-route-strip"
-          class="frontier-route-strip"
-          aria-label="開拓ルート進捗（タップで次の関所へ誘導）"
-        >
-          <span id="frontier-zone-label" class="frontier-zone-label">⚔️ 拠点エリア</span>
-          <span class="frontier-stepper" aria-hidden="true">
-            <span class="frontier-step-node is-current is-cleared" data-zone="0">拠点</span>
-            <span class="frontier-step-line" data-line="1"></span>
-            <span class="frontier-step-node is-next" data-zone="1">①</span>
-            <span class="frontier-step-line" data-line="2"></span>
-            <span class="frontier-step-node is-locked" data-zone="2">②</span>
-            <span class="frontier-step-line" data-line="3"></span>
-            <span class="frontier-step-node is-locked" data-zone="3">③</span>
-          </span>
-        </button>
-
-        <!-- スリム1行目標チップ（連続プチミッション進捗＋報酬バッジ付き・タップで詳細図鑑を開き×で非表示） -->
-        <div id="quest-mini-row" class="quest-mini-row">
-          <button type="button" id="quest-mini-chip" class="quest-mini-chip" aria-label="現在の目標を確認">
-            <span id="quest-mini-fill" class="quest-mini-fill" aria-hidden="true"></span>
-            <span class="quest-mini-dot" aria-hidden="true"></span>
-            <span id="quest-mini-text" class="quest-mini-text">獲物を狩って焚き火で焼こう</span>
-            <span id="quest-mini-reward" class="quest-mini-reward" hidden></span>
-          </button>
-          <button type="button" id="quest-mini-hide" class="quest-mini-hide" aria-label="目標チップを隠す">×</button>
-        </div>
-
-        <!-- RPG関所ミッションバナー（関所接近またはルートタップ時のみ表示） -->
-        <section
-          id="frontier-mission-banner"
-          class="frontier-mission-banner"
-          role="region"
-          aria-label="関所解放ミッション"
+          id="era-clear-warp-banner"
+          class="era-clear-warp-banner"
           hidden
         >
-          <div class="frontier-mission-head">
-            <span class="frontier-mission-guide-wrap">
-              <span class="frontier-mission-avatar" aria-hidden="true">🧭</span>
-              <span id="frontier-mission-guide" class="frontier-mission-guide">案内人</span>
-            </span>
-            <span id="frontier-mission-zone" class="frontier-mission-zone">次の関所</span>
-            <button
-              type="button"
-              id="frontier-mission-close"
-              class="frontier-mission-close"
-              aria-label="関所ミッションを閉じる"
-            >×</button>
-          </div>
-          <p id="frontier-mission-line" class="frontier-mission-line"></p>
-          <div class="frontier-mission-foot">
-            <div id="frontier-mission-reqs" class="frontier-mission-reqs"></div>
-            <span id="frontier-mission-reward" class="frontier-mission-reward" hidden></span>
-          </div>
-        </section>
+          <span id="era-clear-warp-text">✨ 9エリア制覇！時代ワープ画面へ</span>
+          <span class="era-clear-warp-arrow" aria-hidden="true">🗺️ →</span>
+        </button>
 
-        <!-- 動的コンボ＆歴史ラッシュピル（待機時は自動非表示） -->
-        <div id="combo-rush-hud" class="combo-rush-hud" aria-live="polite" hidden>
-          <div class="combo-rush-top">
-            <span id="combo-count-text" class="combo-count-text">🔥 0 COMBO</span>
-            <span id="combo-tier-badge" class="combo-tier-badge">×1.0</span>
-            <span id="rush-status-text" class="rush-status-text">RUSH 0%</span>
-          </div>
-          <div class="combo-rush-track" aria-hidden="true">
-            <div id="combo-rush-fill" class="combo-rush-fill"></div>
-          </div>
-        </div>
-
-        <!-- 解放時豆知識トースト（排他キュー制御・同時1件・2行以内・4秒で自動消去） -->
+        <!-- 豆知識トースト（必要時のみ短時間表示） -->
         <div id="trivia-toast" class="trivia-toast" role="status" aria-live="polite" hidden>
           <span class="trivia-badge">歴史メモ</span>
           <span id="trivia-toast-text"></span>
           <button type="button" id="trivia-close-btn" class="trivia-close-btn" aria-label="メモを閉じる">×</button>
         </div>
 
-        <!-- RPG新エリア解放・到達アナウンスバナー（2.8秒自動消去・操作非ブロック） -->
+        <!-- エリアクリア・新エリア解放アナウンスバナー（2.5秒自動消去・操作非ブロック） -->
         <div
           id="frontier-discovery-banner"
           class="frontier-discovery-banner"
@@ -178,32 +124,27 @@
           aria-live="polite"
           hidden
         >
-          <div class="frontier-discovery-kicker">✦ 新たな開拓地 ✦</div>
+          <div class="frontier-discovery-kicker">✦ エリアクリア ✦</div>
           <div id="frontier-discovery-title" class="frontier-discovery-title"></div>
           <div id="frontier-discovery-subtitle" class="frontier-discovery-subtitle"></div>
         </div>
 
+        <!-- 画面外ターゲット誘導インジケーター -->
         <div id="offscreen-indicators" class="offscreen-indicators" aria-hidden="true"></div>
 
-        <!-- 右側：統合ガラスカメラドック（全景切替＋3D視点回転＋ズームイン/アウト） -->
-        <div id="zoom-controls" class="zoom-controls" role="group" aria-label="カメラ操作">
-          <button type="button" id="overview-btn" class="zoom-btn overview-btn" aria-label="島全体を見渡す" aria-pressed="false" title="全景"></button>
-          <button type="button" id="rotate-cam-btn" class="zoom-btn" aria-label="3D視点を90度回転" title="3D視点回転"></button>
-          <button type="button" id="zoom-in-btn" class="zoom-btn" aria-label="ズームイン"></button>
-          <button type="button" id="zoom-out-btn" class="zoom-btn" aria-label="ズームアウト"></button>
-        </div>
-
-        <!-- 右下：疾風ダッシュアクションボタン（タップまたはSpaceキーで発動） -->
-        <button type="button" id="dash-button" class="fab-btn dash-fab is-ready" aria-label="疾風ダッシュ（Spaceキー）" title="疾風ダッシュ (Space)">
-          <span class="fab-orb" aria-hidden="true">
-            <span id="dash-fab-icon" class="dash-fab-icon"></span>
-            <span id="dash-cd-overlay" class="dash-cd-overlay"></span>
-            <span id="dash-cd-text" class="dash-cd-text" hidden></span>
-          </span>
-          <span class="fab-ribbon" id="dash-label">疾風</span>
+        <!-- 村人接近時のみ表示するコンテキスト「話す」ボタン -->
+        <button
+          type="button"
+          id="talk-villager-btn"
+          class="talk-villager-btn"
+          aria-label="村人と話す"
+          hidden
+        >
+          <span id="talk-villager-icon" aria-hidden="true">💬</span>
+          <span id="talk-villager-label">話す</span>
         </button>
 
-        <!-- 下部HUD（左下：円形オーブ強化ボタン／中央：仮想ジョイスティック／右下：円形オーブQuestボタン） -->
+        <!-- 下部HUD（左下：強化／中央：半透明仮想ジョイスティック／右下：疾風ダッシュ） -->
         <footer id="hud-bottom">
           <!-- 左下：アップグレード -->
           <button type="button" id="upgrade-button" class="fab-btn upgrade-fab" aria-label="アップグレード">
@@ -224,19 +165,270 @@
             <div id="joystick-hint" hidden>ドラッグで移動</div>
           </div>
 
-          <!-- 右下：Quest（目標・図鑑）ボタン -->
-          <button type="button" id="quest-button" class="fab-btn quest-fab" aria-label="目標・図鑑">
-            <span class="fab-orb" id="quest-fab-icon" aria-hidden="true"></span>
-            <span class="fab-ribbon">目標</span>
-            <span class="side-text" id="quest-text" hidden>水田の稲を刈って倉庫へ運ぼう</span>
+          <!-- 右下：疾風ダッシュ -->
+          <button
+            type="button"
+            id="dash-button"
+            class="fab-btn dash-fab is-ready"
+            aria-label="疾風ダッシュ（Spaceキー）"
+            title="疾風ダッシュ (Space)"
+          >
+            <span class="fab-orb" aria-hidden="true">
+              <span id="dash-fab-icon" class="dash-fab-icon"></span>
+              <span id="dash-cd-overlay" class="dash-cd-overlay"></span>
+              <span id="dash-cd-text" class="dash-cd-text" hidden></span>
+            </span>
+            <span class="fab-ribbon" id="dash-label">疾風</span>
           </button>
         </footer>
-
-        <!-- 時代進化ボタン（開拓率70%以上で出現） -->
-        <button type="button" id="evolve-era-btn" class="evolve-btn" hidden>⚡ 次の時代へ進む！</button>
       </div>
 
-      <!-- アップグレード・自動化強化モーダル（ネイティブ dialog：@starting-style アニメーション＆ライトディスミス対応） -->
+      <!-- ====================================================================
+           1. タイトル画面（ライブ3D背景の上に表示される和風歴史RPGタイトル）
+           ==================================================================== -->
+      <section
+        id="title-screen"
+        class="title-screen"
+        role="region"
+        aria-label="タイトル画面"
+      >
+        <div class="title-screen-inner">
+          <div class="title-hero-card">
+            <div class="title-era-emblems" aria-hidden="true">⛩️ 縄文 ・ 江戸 ・ 明治 ・ 令和</div>
+            <h1 class="title-logo">日本史フロンティアRPG</h1>
+            <p class="title-subtitle">〜時代をめぐる開拓冒険〜</p>
+            <span class="title-version-badge">v1.0.0</span>
+          </div>
+
+          <div class="title-actions">
+            <button type="button" id="title-continue-btn" class="title-btn title-btn--primary" hidden>
+              <span class="title-btn-main">▶ 続きから始める</span>
+              <span id="title-continue-meta" class="title-btn-sub">縄文・弥生 エリア1/9</span>
+            </button>
+
+            <button type="button" id="title-new-btn" class="title-btn title-btn--start">
+              <span class="title-btn-main">✨ 最初から始める</span>
+            </button>
+
+            <!-- セーブあり時に「最初から始める」を押した際のインライン確認 -->
+            <div id="title-new-confirm" class="title-confirm-card" role="alertdialog" aria-label="新規開始の確認" hidden>
+              <p class="title-confirm-text">現在のセーブデータを消して最初から始めますか？</p>
+              <div class="title-confirm-actions">
+                <button type="button" id="title-new-confirm-yes" class="title-confirm-btn title-confirm-btn--danger">
+                  はい、最初から
+                </button>
+                <button type="button" id="title-new-confirm-no" class="title-confirm-btn title-confirm-btn--cancel">
+                  キャンセル
+                </button>
+              </div>
+            </div>
+
+            <button type="button" id="title-settings-btn" class="title-btn title-btn--ghost">
+              <span class="title-btn-main">⚙️ 設定</span>
+            </button>
+          </div>
+
+          <footer class="title-footer">
+            <button
+              type="button"
+              id="title-version-trigger"
+              class="version-trigger-btn version-trigger-btn--title"
+              aria-label="バージョン情報 v1.0.0"
+            >
+              v1.0.0
+            </button>
+          </footer>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           3. 時代ワープ＆9エリア冒険マップ専用画面（ゲーム画面から完全分離）
+           ==================================================================== -->
+      <section
+        id="era-warp-screen"
+        class="era-warp-screen"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="era-warp-heading"
+        hidden
+      >
+        <div class="era-warp-shell">
+          <header class="era-warp-header">
+            <h2 id="era-warp-heading" class="era-warp-title">🗺️ 時代ワープ＆冒険マップ</h2>
+            <button type="button" id="era-warp-close-btn" class="era-warp-close-btn">← ゲームに戻る</button>
+          </header>
+
+          <div class="era-warp-scroll">
+            <section class="warp-section" aria-label="時代ワープ">
+              <h3 class="warp-section-heading">⏳ 時代ワープ（各時代9エリア制覇で次時代を解放）</h3>
+              <div id="era-warp-card-list" class="era-warp-card-list"></div>
+            </section>
+
+            <section class="warp-section" aria-label="現在の時代の9エリアマップ">
+              <h3 id="warp-current-era-title" class="warp-section-heading">🧭 現在の時代 9エリア冒険マップ</h3>
+              <div id="era-area-list" class="era-area-list"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           4. RPG村人会話モーダル（和風RPGボトムウィンドウ）
+           ==================================================================== -->
+      <div
+        id="dialogue-modal"
+        class="dialogue-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dialogue-speaker"
+        hidden
+      >
+        <div class="dialogue-box" id="dialogue-box">
+          <div class="dialogue-header">
+            <div class="dialogue-avatar" id="dialogue-avatar" aria-hidden="true">🧔</div>
+            <div class="dialogue-speaker-meta">
+              <div class="dialogue-speaker-row">
+                <span id="dialogue-speaker" class="dialogue-speaker">村長タケル</span>
+                <span id="dialogue-role" class="dialogue-role-badge">村長</span>
+              </div>
+              <div id="dialogue-incident-badge" class="dialogue-incident-badge">冬の食料危機</div>
+            </div>
+            <span id="dialogue-page-indicator" class="dialogue-page-indicator">1 / 2</span>
+          </div>
+
+          <p id="dialogue-text" class="dialogue-text"></p>
+          <div id="dialogue-mission-hint" class="dialogue-mission-hint" hidden></div>
+
+          <div class="dialogue-footer">
+            <button type="button" id="dialogue-next-btn" class="dialogue-next-btn">▼ タップで次へ</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ====================================================================
+           2. リリース版・設定モーダル（FPS切替＋裏コマンド開発者デバッグ）
+           ==================================================================== -->
+      <div
+        id="settings-modal"
+        class="rpg-settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rpg-settings-title"
+        hidden
+      >
+        <div class="rpg-settings-card">
+          <header class="rpg-settings-header">
+            <h2 id="rpg-settings-title" class="rpg-settings-title">⚙️ 設定</h2>
+            <button type="button" id="settings-close-btn" class="rpg-settings-close" aria-label="設定を閉じる">
+              ✕
+            </button>
+          </header>
+
+          <div class="rpg-settings-body">
+            <!-- FPS切替 -->
+            <section class="rpg-settings-section">
+              <h3 class="rpg-settings-label">🎞️ フレームレート（FPS）</h3>
+              <div class="fps-segmented" role="group" aria-label="フレームレート設定">
+                <button type="button" id="fps-30-btn" class="fps-seg-btn" aria-pressed="false">
+                  30 FPS（省電力）
+                </button>
+                <button type="button" id="fps-60-btn" class="fps-seg-btn is-active" aria-pressed="true">
+                  60 FPS（標準）
+                </button>
+              </div>
+            </section>
+
+            <!-- サウンド・振動 -->
+            <section class="rpg-settings-section">
+              <h3 class="rpg-settings-label">🔊 サウンド・振動</h3>
+              <div class="rpg-settings-grid">
+                <button type="button" id="settings-sound-btn" class="rpg-toggle-btn is-on" aria-pressed="true">
+                  🔊 効果音: ON
+                </button>
+                <button type="button" id="settings-haptics-btn" class="rpg-toggle-btn is-on" aria-pressed="true">
+                  📳 振動: ON
+                </button>
+              </div>
+            </section>
+
+            <!-- カメラ視点（ゲーム画面の省スペース化のため設定へ集約） -->
+            <section class="rpg-settings-section" id="settings-camera-section">
+              <h3 class="rpg-settings-label">🎥 カメラ視点</h3>
+              <div class="rpg-settings-grid">
+                <button type="button" id="settings-overview-btn" class="rpg-action-btn" aria-pressed="false">
+                  🔭 全景切替
+                </button>
+                <button type="button" id="settings-rotate-cam-btn" class="rpg-action-btn">
+                  🔄 90度回転
+                </button>
+                <button type="button" id="settings-zoom-in-btn" class="rpg-action-btn">
+                  ＋ ズームイン
+                </button>
+                <button type="button" id="settings-zoom-out-btn" class="rpg-action-btn">
+                  － ズームアウト
+                </button>
+              </div>
+            </section>
+
+            <!-- ゲーム中のみ表示：タイトルへ戻る -->
+            <section class="rpg-settings-section" id="settings-title-return-section" hidden>
+              <button type="button" id="settings-return-title-btn" class="rpg-return-title-btn">
+                🏠 タイトルへ戻る
+              </button>
+            </section>
+
+            <!-- 裏コマンド（バージョン7回タップ or Shift+D 3回）で解放される開発者デバッグパネル -->
+            <section id="secret-debug-panel" class="secret-debug-panel" hidden>
+              <h3 class="secret-debug-title">🛠️ 開発者デバッグモード</h3>
+              <div class="secret-debug-grid">
+                <button type="button" id="debug-unlock-frontier-btn" class="secret-debug-btn secret-debug-btn--accent">
+                  ⚔️ 次のエリアを解放
+                </button>
+                <button type="button" id="debug-clear-era-btn" class="secret-debug-btn secret-debug-btn--accent">
+                  🏆 現時代9エリア全クリア
+                </button>
+                <button type="button" id="debug-unlock-all-eras-btn" class="secret-debug-btn secret-debug-btn--wide">
+                  🚀 全時代ワープ解放
+                </button>
+                <button type="button" id="debug-add-currency-btn" class="secret-debug-btn">
+                  💰 通貨追加
+                </button>
+                <button type="button" id="debug-spawn-vip-btn" class="secret-debug-btn">
+                  👑 VIP即時出現
+                </button>
+              </div>
+
+              <div class="secret-debug-sublabel">⏳ 時代ジャンプ</div>
+              <div class="secret-debug-era-grid">
+                <button type="button" id="debug-era-0" class="secret-debug-era-btn">1. 縄文・弥生</button>
+                <button type="button" id="debug-era-1" class="secret-debug-era-btn">2. 戦国・江戸</button>
+                <button type="button" id="debug-era-2" class="secret-debug-era-btn">3. 明治・大正</button>
+                <button type="button" id="debug-era-3" class="secret-debug-era-btn">4. 令和・未来</button>
+              </div>
+
+              <button type="button" id="debug-reset-btn" class="secret-debug-danger-btn">
+                🗑️ セーブデータ初期化
+              </button>
+            </section>
+          </div>
+
+          <footer class="rpg-settings-footer">
+            <button
+              type="button"
+              id="app-version-trigger"
+              class="version-trigger-btn"
+              aria-label="バージョン v1.0.0"
+            >
+              v1.0.0
+            </button>
+          </footer>
+        </div>
+      </div>
+
+      <!-- 開発者モード解放やシステム通知用トースト（モーダルより前面に表示） -->
+      <div id="rpg-toast" class="rpg-toast" role="status" aria-live="polite" hidden></div>
+
+      <!-- アップグレード・自動化強化モーダル -->
       <dialog id="upgrade-modal" class="upgrade-modal" closedby="any" aria-labelledby="upgrade-title">
         <div class="upgrade-sheet">
           <div class="sheet-drag-handle" aria-hidden="true"></div>

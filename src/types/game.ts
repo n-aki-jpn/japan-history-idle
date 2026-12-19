@@ -27,33 +27,44 @@ export type WorkerRole =
   | 'reiwa_fabricator'
   | 'drone';
 
-/** プレイヤー・NPCが運搬／加工するアイテム種別（全4時代対応） */
+/** プレイヤー・NPCが運搬／加工するアイテム種別（全4時代・29種対応） */
 export type ItemId =
   | 'raw_meat'
   | 'cooked_meat'
   | 'log'
   | 'lumber'
+  | 'clay_pot'
+  | 'obsidian'
+  | 'jade_magatama'
   | 'fish'
   | 'iron_ore'
   | 'charcoal'
   | 'katana'
   | 'raw_stone'
   | 'roof_tile'
+  | 'tea_leaf'
+  | 'ukiyoe_scroll'
   | 'cocoon'
   | 'coal'
   | 'raw_silk'
   | 'brick_steel'
+  | 'steam_gear'
+  | 'gas_lamp'
   | 'rare_metal'
   | 'energy_cell'
   | 'ai_chip'
   | 'smart_ev'
   | 'precision_unit'
+  | 'solar_crystal'
+  | 'quantum_core'
   | 'crop';
 
-/** 建設パッドの資材コスト1項目 */
+/** 建設パッド・関所ミッションの資材コスト1項目 */
 export interface MaterialCostItem {
   itemId: ItemId;
   amount: number;
+  /** 採取元エリア番号（1..9、バックトラック案内HUD用・任意） */
+  sourceAreaIndex?: FrontierAreaIndex;
 }
 
 /** 通貨＋資材のハイブリッド建設コスト */
@@ -235,14 +246,33 @@ export interface QuizItem {
   explanation: string;
 }
 
-// --- RPGフロンティア開拓システム定義 ---
+// --- RPGフロンティア開拓システム定義（全4時代 × 9エリア = 36エリア） ---
+
+/** 時代ごとのエリア番号（1=拠点ビレッジ, 2..9=北進フロンティア8区画） */
+export type FrontierAreaIndex = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
 /** フロンティア関所ミッションの種別 */
 export type FrontierMissionKind = 'deliver' | 'gather_and_deliver';
 
+/** 各エリアに配置される歴史RPG村人NPC定義 */
+export interface FrontierVillagerConfig {
+  id: string;
+  name: string;
+  role: string;
+  icon: string;
+  robeColor: number;
+  accentColor: number;
+  localX: number;
+  localZ: number;
+  introLines: [string, string] | [string, string, string];
+  reminderLine: string;
+  solvedLines: [string, string];
+}
+
 /** フロンティア関所解放ミッション定義 */
 export interface FrontierMissionConfig {
   kind: FrontierMissionKind;
+  requireTalkToVillager: boolean;
   currencyCost: number;
   materials?: MaterialCostItem[];
   requiredGatheredCount?: number;
@@ -306,15 +336,28 @@ export type FrontierGateStyle =
   | 'reiwa_laser_gate'
   | 'reiwa_stargate';
 
-/** 北進RPGフロンティア区画の静的マスタ定義 */
+/** 北進RPGフロンティア区画の静的マスタ定義（1時代につき9エリア） */
 export interface FrontierZoneConfig {
   id: string;
   eraId: EraId;
-  zoneIndex: 1 | 2 | 3;
+  zoneIndex: FrontierAreaIndex;
   name: string;
   subtitle: string;
+  /** 歴史イベント見出し（例: 「冬の食料危機」） */
+  incidentTitle: string;
+  /** 歴史イベントの短い1行要約 */
+  incidentSummary: string;
+  /** このエリア固有の単一採取リソース */
+  signatureResource: ItemId;
+  /** 採取場所の短い案内（例: 「エリア3で採取」） */
+  signatureResourceAreaHint: string;
+  /** このエリアの村人NPC定義 */
+  villager: FrontierVillagerConfig;
+  /** 後方互換用ガイド名（villager.name と同値） */
   guideName: string;
+  /** 後方互換用ガイド台詞（villager.introLines[0] と同値） */
   guideLine: string;
+  /** 後方互換用クリア台詞（villager.solvedLines[0] と同値） */
   clearLine: string;
   gateStyle: FrontierGateStyle;
   mission: FrontierMissionConfig;
@@ -327,12 +370,31 @@ export interface FrontierZoneConfig {
   shrine: FrontierShrineDef;
 }
 
+/** 目標フレームレート設定 */
+export type TargetFps = 30 | 60;
+
+/** タイトル画面・設定画面で永続化するアプリ設定 */
+export interface AppSettings {
+  targetFps: TargetFps;
+  soundEnabled: boolean;
+  hapticsEnabled: boolean;
+}
+
+/** タイトル画面の「続きから始める」向け要約情報 */
+export interface SaveSummary {
+  eraIndex: number;
+  clearedAreas: number;
+  currency: number;
+}
+
 /** フロンティア進行状態のセーブデータ構造 */
 export interface FrontierSaveState {
   clearedZonesByEra?: Partial<Record<EraId, number>>;
+  talkedVillagerZoneIds?: string[];
   gateRemainingCurrency?: Record<string, number>;
   gateRemainingMaterials?: Record<string, Record<string, number>>;
   openedChestIds?: string[];
+  unlockedEraIndices?: number[];
 }
 
 // セーブデータ構造

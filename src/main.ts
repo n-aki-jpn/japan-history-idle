@@ -7,6 +7,7 @@ import { JuiceSystem } from './core/JuiceSystem';
 import { SaveSystem, type ExtendedSaveData } from './core/SaveSystem';
 import { ToonMaterialPalette } from './core/ToonMaterials';
 import { ALL_ERAS, TILE_SIZE } from './data/eras';
+import { FRONTIER_AREA_COUNT, getResourceAreaHint } from './data/frontier';
 import { ITEM_DEFS } from './data/items';
 import {
   ALL_POLICY_CARDS,
@@ -37,6 +38,7 @@ import {
   HudController,
   type FrontierHudState,
   type FrontierMissionBannerState,
+  type MinimalObjectiveRequirement,
   type UpgradeRowData,
 } from './ui/HudController';
 import {
@@ -46,6 +48,12 @@ import {
 } from './ui/OffscreenIndicator';
 import { EvolutionDramaModal, type DramaStep } from './ui/EvolutionDramaModal';
 import { Phase4UiController } from './ui/Phase4Modals';
+import {
+  TitleAndWarpScreens,
+  type AreaMapRowView,
+  type EraWarpCardView,
+  type TitleSaveSummary,
+} from './ui/TitleAndWarpScreens';
 import type {
   EraConfig,
   EraId,
@@ -54,6 +62,7 @@ import type {
   FrontierSaveState,
   FrontierZoneConfig,
   ItemId,
+  TargetFps,
 } from './types/game';
 import {
   AutomationSystem,
@@ -67,6 +76,7 @@ import { Era234FieldSystem, type EraPlayerActionTarget, type EraResourceNode } f
 import {
   FrontierSystem,
   type FrontierHarvestableNodeHit,
+  type FrontierNearbyVillagerHit,
   type FrontierStateSnapshot,
 } from './world/FrontierSystem';
 import { GoldenTreasureSystem } from './world/GoldenTreasureSystem';
@@ -79,8 +89,35 @@ import type { ToolActionKind } from './world/ToolAction';
 import { WallBottleneckSystem } from './world/WallBottleneckSystem';
 import { WeatherEventSystem } from './world/WeatherEventSystem';
 
+type ScreenMode = 'title' | 'playing' | 'warp' | 'dialogue';
+
+const ERA_SHORT_NAMES: Record<EraId, string> = {
+  jomon: '縄文',
+  edo: '江戸',
+  meiji: '明治',
+  reiwa: '令和',
+};
+
+const ERA_WARP_ICONS: Record<EraId, string> = {
+  jomon: '🏺',
+  edo: '🏯',
+  meiji: '🚂',
+  reiwa: '🚀',
+};
+
+const ERA_WARP_SUBTITLES: Record<EraId, string> = {
+  jomon: '狩猟・土器・翡翠をめぐる原始開拓の旅',
+  edo: '東海道・宿場町・城下町をつなぐ大冒険',
+  meiji: '蒸気機関・赤レンガ・文明開化のフロンティア',
+  reiwa: '太陽結晶・AI・量子未来都市の最前線',
+};
+
 interface GameDebugBridge {
   getSnapshot: () => {
+    screenMode: ScreenMode;
+    targetFps: TargetFps;
+    debugUnlocked: boolean;
+    unlockedEraIndices: number[];
     eraId: string;
     eraIndex: number;
     eraName: string;
@@ -212,7 +249,10 @@ interface GameDebugBridge {
       totalZones: number;
       activeZoneIndex: number | null;
       playerCurrentZone: number;
+      playerCurrentArea: number;
       currentZoneName: string;
+      activeMissionHasTalked: boolean;
+      isEraCompleted: boolean;
       activeGatePos: { x: number; z: number } | null;
       activeBuff: string | null;
     };
@@ -221,6 +261,10 @@ interface GameDebugBridge {
   switchEra: (eraIndex: number) => void;
   unlockPlot: (plotId?: string) => string | null;
   unlockNextFrontierGate: () => string | null;
+  clearCurrentEra: () => void;
+  unlockAllEras: () => void;
+  openWarpScreen: () => void;
+  openActiveVillagerDialogue: () => boolean;
   triggerWallNow: () => void;
   spawnVipNow: () => void;
   triggerDash: () => boolean;
@@ -280,8 +324,17 @@ class JapanHistoryAutomationGame {
   private readonly offscreenIndicators: OffscreenIndicatorController;
   private readonly dramaModal = new EvolutionDramaModal();
   private readonly phase4Ui: Phase4UiController;
+  private readonly screens: TitleAndWarpScreens;
   private readonly joystick: VirtualJoystick;
   private readonly addiction = new AddictionSystem();
+
+  private screenMode: ScreenMode = 'title';
+  private targetFps: TargetFps = 60;
+  private unlockedEraIndices = new Set<number>([0]);
+  private pendingOfflineReward: { elapsedSec: number; rewardAmount: number } | null = null;
+  private nearbyVillager: FrontierNearbyVillagerHit | null = null;
+  private villagerAutoOpenCooldownByZone = new Map<string, number>();
+  private gateTalkHintCooldown = 0;
 
   private currentEraIndex = 0;
   private highestEraIndex = 0;
@@ -348,6 +401,7 @@ class JapanHistoryAutomationGame {
   private readonly stationInFlightSecondary = new Map<string, number>();
   private readonly managerBadgesScratch: ManagerBadge[] = [];
   private readonly upgradeRowsScratch: UpgradeRowData[] = [];
+  private readonly minimalReqsScratch: MinimalObjectiveRequirement[] = [];
   private readonly guideTargetPool: [GuideTarget, GuideTarget] = [
     { id: '', worldX: 0, worldZ: 0, icon: '', label: '', accentColor: '#ffd15c' },
     { id: '', worldX: 0, worldZ: 0, icon: '', label: '', accentColor: '#ffd15c' },
@@ -527,6 +581,17 @@ class JapanHistoryAutomationGame {
         this.juice.unlockAudio();
         this.debugUnlockNextFrontierGate(true);
       },
+      onOpenWarpScreen: () => {
+        this.openEraWarpScreen();
+      },
+      onOpenSettings: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.openSettingsModal(true);
+      },
+      onTalkVillager: () => {
+        this.handleTalkVillagerTap();
+      },
     });
 
     this.phase4Ui = new Phase4UiController({
@@ -554,12 +619,7 @@ class JapanHistoryAutomationGame {
       onOpenSettingsRequest: () => {
         this.juice.unlockAudio();
         this.juice.haptic('light');
-        this.joystick.reset();
-        this.phase4Ui.openSettingsModal(
-          this.juice.isSoundEnabled(),
-          this.juice.isHapticsEnabled(),
-          this.currentEraIndex
-        );
+        this.openSettingsModal(this.screenMode === 'playing');
       },
       onToggleSound: () => {
         this.juice.unlockAudio();
@@ -696,6 +756,158 @@ class JapanHistoryAutomationGame {
       },
     });
 
+    this.screens = new TitleAndWarpScreens({
+      onContinueGame: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('medium');
+        this.enterPlayingMode();
+        this.flushPendingOfflineReward();
+      },
+      onNewGame: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('medium');
+        this.pendingOfflineReward = null;
+        this.resetSave(false);
+        this.enterPlayingMode();
+        this.suppressSave = false;
+        this.saveGameState();
+      },
+      onOpenSettingsFromTitle: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.openSettingsModal(false);
+      },
+      onReturnToTitle: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.returnToTitleScreen();
+      },
+      onFpsChange: (fps) => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.targetFps = fps;
+        this.persistAppSettings();
+        this.screens.syncSettingsState({ targetFps: this.targetFps });
+        this.screens.showToast(fps === 30 ? '🔋 30 FPS（省電力モード）に変更しました' : '⚡ 60 FPS（標準モード）に変更しました');
+      },
+      onToggleSound: () => {
+        this.juice.unlockAudio();
+        this.juice.setSoundEnabled(!this.juice.isSoundEnabled());
+        this.juice.haptic('light');
+        this.persistAppSettings();
+        this.syncAllSettingsUi();
+      },
+      onToggleHaptics: () => {
+        this.juice.unlockAudio();
+        this.juice.setHapticsEnabled(!this.juice.isHapticsEnabled());
+        this.juice.haptic('light');
+        this.persistAppSettings();
+        this.syncAllSettingsUi();
+      },
+      onToggleOverview: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        const active = this.isoCamera.toggleOverviewMode();
+        this.hud.setOverviewActive(active);
+        this.screens.syncSettingsState({ overviewActive: active });
+      },
+      onRotateCamera: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.isoCamera.rotate90();
+      },
+      onZoomIn: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.isoCamera.applyUserZoomDelta(1.18);
+        this.hud.setOverviewActive(false);
+        this.screens.syncSettingsState({ overviewActive: false });
+      },
+      onZoomOut: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.isoCamera.applyUserZoomDelta(0.84);
+        this.hud.setOverviewActive(false);
+        this.screens.syncSettingsState({ overviewActive: false });
+      },
+      onWarpToEra: (eraIndex) => {
+        this.juice.unlockAudio();
+        this.juice.haptic('medium');
+        this.handleWarpToEra(eraIndex);
+      },
+      onFastTravelArea: (areaIndex) => {
+        this.juice.unlockAudio();
+        this.juice.haptic('light');
+        this.handleFastTravelArea(areaIndex);
+      },
+      onCloseWarpScreen: () => {
+        this.enterPlayingMode();
+      },
+      onCloseSettings: () => {
+        this.joystick.reset();
+      },
+      onDebugUnlocked: () => {
+        this.juice.unlockAudio();
+        this.juice.haptic('medium');
+      },
+      onDebugUnlockFrontier: () => {
+        this.juice.unlockAudio();
+        this.screens.closeSettings(false);
+        if (this.screenMode !== 'playing') {
+          this.enterPlayingMode();
+        }
+        this.debugUnlockNextFrontierGate(false);
+      },
+      onDebugClearCurrentEra: () => {
+        this.juice.unlockAudio();
+        this.screens.closeSettings(false);
+        this.debugClearCurrentEraAllAreas();
+      },
+      onDebugUnlockAllEras: () => {
+        this.juice.unlockAudio();
+        this.debugUnlockAllEras();
+      },
+      onDebugSwitchEra: (eraIndex) => {
+        this.juice.unlockAudio();
+        this.screens.closeSettings(false);
+        this.unlockedEraIndices.add(eraIndex);
+        this.highestEraIndex = Math.max(this.highestEraIndex, eraIndex);
+        this.switchEra(eraIndex);
+        if (this.screenMode !== 'playing') {
+          this.enterPlayingMode();
+        }
+      },
+      onDebugAddCurrency: () => {
+        this.juice.unlockAudio();
+        const era = this.getCurrentEra();
+        const boost = Math.round(1000 * era.costScale);
+        this.currency += boost;
+        this.juice.playCurrencyCollect();
+        this.suppressSave = false;
+        this.saveGameState();
+        this.screens.showToast(
+          `💰 資金 +${era.currencyIcon} ${boost.toLocaleString('ja-JP')} ${era.currencyUnit}`
+        );
+      },
+      onDebugSpawnVip: () => {
+        this.juice.unlockAudio();
+        this.screens.closeSettings(false);
+        this.vipVisitor.spawn();
+        this.juice.playVipAppear();
+        this.phase4Ui.updateLiveBanners(
+          this.vipVisitor.isActive(),
+          this.feverRemainingSec,
+          this.pendingPolicyPicks
+        );
+        this.screens.showToast('👑 VIPが出現しました！');
+      },
+      onDebugResetSave: () => {
+        this.juice.unlockAudio();
+        this.screens.closeSettings(false);
+        this.resetSave(true);
+      },
+    });
+
     const touchLayer = document.getElementById('touch-layer')!;
     const joyContainer = document.getElementById('joystick-container')!;
     const joyKnob = document.getElementById('joystick-knob')!;
@@ -704,14 +916,13 @@ class JapanHistoryAutomationGame {
       containerEl: joyContainer,
       knobEl: joyKnob,
       onFirstInteract: () => this.juice.unlockAudio(),
-      onPinchZoom: (scaleFactor) => this.isoCamera.applyUserZoomDelta(scaleFactor),
+      onPinchZoom: (scaleFactor) => {
+        if (this.screenMode !== 'playing' || this.isAnyOverlayBlocking()) return;
+        this.isoCamera.applyUserZoomDelta(scaleFactor);
+      },
       onTap: (clientX, clientY) => {
-        const anyModalOpen =
-          this.hud.isUpgradeModalOpen() ||
-          this.dramaModal.isOpen() ||
-          this.phase4Ui.isAnyModalOpen();
+        if (this.screenMode !== 'playing' || this.isAnyOverlayBlocking()) return;
         if (
-          !anyModalOpen &&
           this.vipVisitor.isActive() &&
           this.vipVisitor.hitTestScreen(
             clientX,
@@ -728,6 +939,19 @@ class JapanHistoryAutomationGame {
       },
     });
 
+    // アプリ設定（FPS・サウンド・振動）を独立ストレージから最優先ロード
+    const appSettings = this.saveSystem.loadSettings();
+    const hasStandaloneSettings = (() => {
+      try {
+        return localStorage.getItem('japan_history_settings_v1') !== null;
+      } catch {
+        return false;
+      }
+    })();
+    this.targetFps = appSettings.targetFps;
+    this.juice.setSoundEnabled(appSettings.soundEnabled);
+    this.juice.setHapticsEnabled(appSettings.hapticsEnabled);
+
     // セーブデータ読み込み
     const saved = this.saveSystem.load();
     if (saved) {
@@ -743,8 +967,11 @@ class JapanHistoryAutomationGame {
       this.staffAbilityLevel = Math.max(1, Math.min(MAX_CORE_UPGRADE_LEVEL, saved.staffAbilityLevel));
       this.aiAutoEnabled = saved.aiAutoUpgradeEnabled;
       this.unlockedTriviaIds = new Set(saved.unlockedTriviaIds);
-      this.juice.setSoundEnabled(saved.soundEnabled);
-      this.juice.setHapticsEnabled(saved.hapticsEnabled);
+      if (!hasStandaloneSettings) {
+        this.targetFps = saved.targetFps;
+        this.juice.setSoundEnabled(saved.soundEnabled);
+        this.juice.setHapticsEnabled(saved.hapticsEnabled);
+      }
       this.wallTriggeredInCurrentEra =
         saved.wallTriggeredInCurrentEra && this.currentEraIndex < ALL_ERAS.length - 1;
       this.addiction.restoreMissionState(saved.microMissionIndex, saved.microMissionStreak);
@@ -764,6 +991,7 @@ class JapanHistoryAutomationGame {
       if (saved.frontier) {
         this.frontierSaveState = saved.frontier;
       }
+      this.restoreUnlockedErasFromSave();
     }
 
     // 初期時代（またはセーブ復元先時代）のワールド構築
@@ -869,24 +1097,21 @@ class JapanHistoryAutomationGame {
     this.exposeDebugBridge();
 
     if (saved) {
-      const offline = this.saveSystem.computeOfflineReward(
+      this.pendingOfflineReward = this.saveSystem.computeOfflineReward(
         saved,
         Date.now(),
         this.automation.getEstimatedAutoIncomePerSec(),
         era.costScale
       );
-      if (offline) {
-        this.phase4Ui.openOfflineModal(offline.elapsedSec, offline.rewardAmount, era, () => {
-          this.currency += offline.rewardAmount;
-          this.juice.playOfflineClaim();
-          this.suppressSave = false;
-          this.saveGameState();
-          this.hud.showTriviaToast(
-            `🎁 放置収益 +${era.currencyIcon} ${offline.rewardAmount.toLocaleString('ja-JP')} ${era.currencyUnit} を受け取りました！`
-          );
-        });
-      }
     }
+
+    // タイトル画面起動（3Dワールドは背景で穏やかにアイドリング）
+    this.screenMode = 'title';
+    this.hud.setHudVisible(false);
+    this.offscreenIndicators.hideAll();
+    this.syncAllSettingsUi();
+    this.syncFrontierHud(era, true);
+    this.screens.showTitleScreen(this.buildTitleSaveSummary());
 
     requestAnimationFrame(this.loop);
   }
@@ -939,12 +1164,16 @@ class JapanHistoryAutomationGame {
 
     this.hud.closeUpgradeModal();
     this.hud.updateFrontierMissionBanner(null);
+    this.hud.updateTalkButton({ visible: false });
+    this.hud.hideEraClearPrompt();
+    this.screens.closeDialogue(false);
     this.dramaModal.hideWallBanner();
     this.joystick.reset();
 
     // 時代移動前に現時代のフロンティア進行を保持（リセット時は skipSave=true かつ事前クリア済み）
     if (!skipSave) {
       this.frontierSaveState = this.frontierSystem.exportSaveState(this.frontierSaveState);
+      this.frontierSaveState.unlockedEraIndices = Array.from(this.unlockedEraIndices).sort((a, b) => a - b);
     }
 
     // 旧時代シーンオブジェクトの取り外しと完全破棄
@@ -985,6 +1214,7 @@ class JapanHistoryAutomationGame {
     // 新時代構築（キャラ＆スタッフのコア強化レベルは時代を超えて永続引継）
     this.currentEraIndex = nextIndex;
     this.highestEraIndex = Math.max(this.highestEraIndex, nextIndex);
+    this.unlockedEraIndices.add(nextIndex);
     this.currency = 0;
     this.wasOnUpgradeTentPad = false;
     this.aiAutoEnabled = false;
@@ -997,6 +1227,9 @@ class JapanHistoryAutomationGame {
     this.frontierGateCurrencyCooldown = 0;
     this.frontierGateMaterialCooldown = 0;
     this.frontierMissionFocusTimer = 0;
+    this.gateTalkHintCooldown = 0;
+    this.nearbyVillager = null;
+    this.villagerAutoOpenCooldownByZone.clear();
     this.recycleBoxCooldown = 0;
     this.stationInFlightInput.clear();
     this.stationInFlightSecondary.clear();
@@ -1083,12 +1316,354 @@ class JapanHistoryAutomationGame {
     }
     this.isoCamera.triggerShake(0.24, 0.3);
     this.syncCameraTerritoryZoom();
-    this.hud.showTriviaToast(`✨ ${targetEra.name}へ突入！街並み・衣装・自動化が一新されました！`);
+    this.syncFrontierHud(targetEra, this.screenMode !== 'playing');
+    if (this.screenMode === 'playing') {
+      this.hud.showTriviaToast(`✨ ${targetEra.name}へ突入！街並み・衣装・冒険エリアが一新されました！`);
+    }
 
     if (!skipSave) {
       this.suppressSave = false;
       this.saveGameState();
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // 画面モード遷移（タイトル / ゲーム中 / 時代ワープ / 村人会話 / 設定）
+  // -------------------------------------------------------------------------
+  private isAnyOverlayBlocking(): boolean {
+    return (
+      this.hud.isUpgradeModalOpen() ||
+      this.dramaModal.isOpen() ||
+      this.phase4Ui.isAnyModalOpen() ||
+      this.screens.isAnyOverlayOpen()
+    );
+  }
+
+  private restoreUnlockedErasFromSave(): void {
+    this.unlockedEraIndices.clear();
+    this.unlockedEraIndices.add(0);
+    this.unlockedEraIndices.add(this.currentEraIndex);
+    if (this.frontierSaveState.unlockedEraIndices) {
+      for (const idx of this.frontierSaveState.unlockedEraIndices) {
+        if (idx >= 0 && idx < ALL_ERAS.length) {
+          this.unlockedEraIndices.add(idx);
+        }
+      }
+    }
+    const clearedByEra = this.frontierSaveState.clearedZonesByEra;
+    if (clearedByEra) {
+      for (let i = 0; i < ALL_ERAS.length - 1; i++) {
+        const eraDef = ALL_ERAS[i];
+        if (eraDef && (clearedByEra[eraDef.id] ?? 0) >= FRONTIER_AREA_COUNT) {
+          this.unlockedEraIndices.add(i + 1);
+        }
+      }
+    }
+  }
+
+  private persistAppSettings(): void {
+    this.saveSystem.saveSettings({
+      targetFps: this.targetFps,
+      soundEnabled: this.juice.isSoundEnabled(),
+      hapticsEnabled: this.juice.isHapticsEnabled(),
+    });
+    if (this.saveSystem.hasSavedGame() && !this.suppressSave) {
+      this.saveGameState();
+    }
+  }
+
+  private syncAllSettingsUi(): void {
+    this.screens.syncSettingsState({
+      targetFps: this.targetFps,
+      soundEnabled: this.juice.isSoundEnabled(),
+      hapticsEnabled: this.juice.isHapticsEnabled(),
+      overviewActive: this.isoCamera.isOverviewMode(),
+    });
+    this.phase4Ui.syncSettingsToggles(
+      this.juice.isSoundEnabled(),
+      this.juice.isHapticsEnabled()
+    );
+  }
+
+  private buildTitleSaveSummary(): TitleSaveSummary {
+    const summary = this.saveSystem.getSaveSummary();
+    if (!summary) {
+      return {
+        hasSave: false,
+        eraName: ALL_ERAS[0]!.name,
+        clearedAreas: 0,
+        totalAreas: FRONTIER_AREA_COUNT,
+      };
+    }
+    const eraDef = ALL_ERAS[summary.eraIndex] ?? ALL_ERAS[0]!;
+    return {
+      hasSave: true,
+      eraName: eraDef.name,
+      clearedAreas: summary.clearedAreas,
+      totalAreas: FRONTIER_AREA_COUNT,
+      currentArea: Math.min(FRONTIER_AREA_COUNT, summary.clearedAreas + 1),
+      currencyText: `${eraDef.currencyIcon} ${summary.currency.toLocaleString('ja-JP')}${eraDef.currencyUnit}`,
+    };
+  }
+
+  private enterPlayingMode(): void {
+    this.screens.hideTitleScreen();
+    this.screens.closeEraWarpScreen(false);
+    this.screens.closeSettings(false);
+    this.screens.closeDialogue(false);
+    this.joystick.reset();
+    this.screenMode = 'playing';
+    this.hud.setHudVisible(true);
+    this.isoCamera.snapTo(this.player.position.x, this.player.position.z);
+    this.syncCameraTerritoryZoom();
+    this.syncFrontierHud(this.getCurrentEra(), false);
+  }
+
+  private flushPendingOfflineReward(): void {
+    if (!this.pendingOfflineReward) return;
+    const offline = this.pendingOfflineReward;
+    this.pendingOfflineReward = null;
+    const era = this.getCurrentEra();
+    this.joystick.reset();
+    this.phase4Ui.openOfflineModal(offline.elapsedSec, offline.rewardAmount, era, () => {
+      this.currency += offline.rewardAmount;
+      this.juice.playOfflineClaim();
+      this.suppressSave = false;
+      this.saveGameState();
+      this.hud.showTriviaToast(
+        `🎁 放置収益 +${era.currencyIcon} ${offline.rewardAmount.toLocaleString('ja-JP')} ${era.currencyUnit} を受け取りました！`
+      );
+    });
+  }
+
+  private returnToTitleScreen(): void {
+    if (!this.suppressSave) {
+      this.saveGameState();
+    }
+    this.hud.closeUpgradeModal();
+    this.phase4Ui.closeAllModals();
+    this.screens.closeEraWarpScreen(false);
+    this.screens.closeDialogue(false);
+    this.screens.closeSettings(false);
+    this.dramaModal.hideWallBanner();
+    this.joystick.reset();
+    this.offscreenIndicators.hideAll();
+    this.hud.setHudVisible(false);
+    this.screenMode = 'title';
+    this.screens.showTitleScreen(this.buildTitleSaveSummary());
+  }
+
+  private openSettingsModal(inGameplay: boolean): void {
+    this.joystick.reset();
+    this.screens.openSettings({
+      targetFps: this.targetFps,
+      soundEnabled: this.juice.isSoundEnabled(),
+      hapticsEnabled: this.juice.isHapticsEnabled(),
+      overviewActive: this.isoCamera.isOverviewMode(),
+      inGameplay,
+    });
+  }
+
+  private openEraWarpScreen(): void {
+    this.juice.unlockAudio();
+    this.juice.haptic('light');
+    this.joystick.reset();
+    this.hud.closeUpgradeModal();
+    this.phase4Ui.closeAllModals();
+    this.screens.closeSettings(false);
+    this.screens.closeDialogue(false);
+    this.offscreenIndicators.hideAll();
+    this.hud.setHudVisible(false);
+    this.screenMode = 'warp';
+
+    this.frontierSaveState = this.frontierSystem.exportSaveState(this.frontierSaveState);
+    this.frontierSaveState.unlockedEraIndices = Array.from(this.unlockedEraIndices).sort((a, b) => a - b);
+
+    const era = this.getCurrentEra();
+    const snap = this.frontierSystem.getStateSnapshot(this.player.position);
+    const clearedByEra = this.frontierSaveState.clearedZonesByEra ?? {};
+
+    const eras: EraWarpCardView[] = ALL_ERAS.map((eraDef, idx) => ({
+      eraIndex: idx,
+      eraId: eraDef.id,
+      name: eraDef.name,
+      subtitle: ERA_WARP_SUBTITLES[eraDef.id],
+      icon: ERA_WARP_ICONS[eraDef.id],
+      clearedAreas:
+        idx === this.currentEraIndex
+          ? snap.clearedZones
+          : Math.min(FRONTIER_AREA_COUNT, clearedByEra[eraDef.id] ?? 0),
+      totalAreas: FRONTIER_AREA_COUNT,
+      unlocked: this.unlockedEraIndices.has(idx),
+      isCurrent: idx === this.currentEraIndex,
+    }));
+
+    const currentEraAreas: AreaMapRowView[] = snap.areas.map((a) => ({
+      areaIndex: a.zoneIndex,
+      name: a.name,
+      incidentTitle: a.incidentTitle,
+      resourceIcon: a.signatureResourceIcon,
+      resourceLabel: a.signatureResourceName,
+      status: a.cleared ? 'cleared' : a.isActive ? 'active' : 'locked',
+      unlocked: a.accessible,
+      isPlayerHere: a.zoneIndex === snap.playerCurrentArea,
+    }));
+
+    this.screens.openEraWarpScreen({
+      currentEraName: era.name,
+      eras,
+      currentEraAreas,
+    });
+  }
+
+  private handleWarpToEra(eraIndex: number): void {
+    const targetEra = ALL_ERAS[eraIndex];
+    if (!targetEra || !this.unlockedEraIndices.has(eraIndex)) return;
+    if (eraIndex !== this.currentEraIndex) {
+      this.switchEra(eraIndex, false, false);
+    }
+    this.enterPlayingMode();
+    this.hud.showTriviaToast(`🚀 ${targetEra.name}へワープしました！`);
+  }
+
+  private handleFastTravelArea(areaIndex: number): void {
+    if (!this.frontierSystem.isAreaAccessible(areaIndex)) return;
+    const spawn = this.frontierSystem.getAreaSpawnWorldPos(areaIndex);
+    this.player.setPosition(spawn.x, spawn.z);
+    this.isoCamera.setOverviewMode(false);
+    this.isoCamera.snapTo(spawn.x, spawn.z);
+    this.enterPlayingMode();
+    this.juice.playPlotUnlock();
+    const zoneCfg = this.frontierSystem.getAllZoneConfigs().find((z) => z.zoneIndex === areaIndex);
+    if (zoneCfg) {
+      this.hud.showTriviaToast(`🧭 エリア${areaIndex}「${zoneCfg.name}」へ移動しました！`);
+    }
+  }
+
+  private formatZoneMissionHint(zone: FrontierZoneConfig): string {
+    const era = this.getCurrentEra();
+    const parts: string[] = [];
+    if (zone.mission.currencyCost > 0) {
+      parts.push(`${era.currencyIcon}${zone.mission.currencyCost.toLocaleString('ja-JP')}${era.currencyUnit}`);
+    }
+    if (zone.mission.materials) {
+      for (const req of zone.mission.materials) {
+        const def = ITEM_DEFS[req.itemId];
+        const hint = req.sourceAreaIndex
+          ? `(エリア${req.sourceAreaIndex})`
+          : `(${getResourceAreaHint(era.id, req.itemId)})`;
+        parts.push(`${def.icon}${def.name}×${req.amount}${hint}`);
+      }
+    }
+    if (parts.length === 0) {
+      return `エリア${zone.zoneIndex}の関所へ向かおう`;
+    }
+    return `エリア${zone.zoneIndex}の関所へ：${parts.join('・')}`;
+  }
+
+  private openVillagerDialogue(zone: FrontierZoneConfig): void {
+    if (this.screens.isDialogueOpen()) return;
+    const snap = this.frontierSystem.getStateSnapshot(this.player.position);
+    const areaStatus = snap.areas.find((a) => a.zoneId === zone.id);
+    const alreadyTalked = this.frontierSystem.hasTalkedToVillager(zone.id);
+
+    let lines: string[];
+    let missionHint: string | undefined;
+    let finishButtonLabel: string;
+
+    if (areaStatus?.cleared) {
+      lines = [...zone.villager.solvedLines];
+      missionHint = '✅ このエリアの出来事は解決済みです';
+      finishButtonLabel = '✓ 閉じる';
+    } else if (alreadyTalked) {
+      lines = [zone.villager.reminderLine];
+      missionHint = this.formatZoneMissionHint(zone);
+      finishButtonLabel = '✓ わかった！';
+    } else {
+      lines = [...zone.villager.introLines];
+      missionHint = this.formatZoneMissionHint(zone);
+      finishButtonLabel = '✓ 任せて！';
+    }
+
+    this.joystick.reset();
+    this.offscreenIndicators.hideAll();
+    this.screenMode = 'dialogue';
+    this.juice.unlockAudio();
+    this.juice.haptic('light');
+
+    this.screens.openDialogue(
+      {
+        speakerName: zone.villager.name,
+        speakerRole: zone.villager.role,
+        speakerIcon: zone.villager.icon,
+        incidentTitle: zone.incidentTitle,
+        lines,
+        missionHint,
+        finishButtonLabel,
+      },
+      () => {
+        this.villagerAutoOpenCooldownByZone.set(zone.id, this.elapsedSec + 4.0);
+        const newlyTalked = this.frontierSystem.markVillagerTalked(zone.id);
+        if (this.screenMode === 'dialogue') {
+          this.screenMode = 'playing';
+        }
+        this.joystick.reset();
+        if (newlyTalked) {
+          this.juice.playPlotUnlock();
+          this.suppressSave = false;
+          this.saveGameState();
+        }
+        this.syncFrontierHud(this.getCurrentEra(), false);
+      }
+    );
+  }
+
+  private handleTalkVillagerTap(): void {
+    if (this.screenMode !== 'playing' || this.isAnyOverlayBlocking()) return;
+    if (this.nearbyVillager) {
+      this.openVillagerDialogue(this.nearbyVillager.zone);
+    }
+  }
+
+  private debugClearCurrentEraAllAreas(): void {
+    const era = this.getCurrentEra();
+    this.frontierSystem.forceClearAllZones();
+    const nextIdx = this.currentEraIndex + 1;
+    const nextEra = ALL_ERAS[nextIdx] ?? null;
+    if (nextEra) {
+      this.unlockedEraIndices.add(nextIdx);
+      this.highestEraIndex = Math.max(this.highestEraIndex, nextIdx);
+    }
+    this.juice.playJackpot();
+    this.juice.haptic('heavy');
+    this.isoCamera.triggerShake(0.24, 0.32);
+    this.syncCameraTerritoryZoom();
+    this.suppressSave = false;
+    this.saveGameState();
+    this.syncFrontierHud(era, this.screenMode !== 'playing');
+
+    if (nextEra) {
+      this.hud.showEraClearPrompt(nextEra.name);
+      this.hud.showFrontierDiscoveryBanner(
+        `🏆 ${era.name} 9エリア全制覇！`,
+        `🗺️ 時代ワープ画面から「${nextEra.name}」へ進めます！`
+      );
+      this.screens.showToast(`🏆 ${era.name}の全9エリアをクリア！「${nextEra.name}」解放！`);
+    } else {
+      this.hud.showEraClearPrompt(null);
+      this.screens.showToast(`🏆 ${era.name}の全9エリアをクリアしました！`);
+    }
+  }
+
+  private debugUnlockAllEras(): void {
+    for (let i = 0; i < ALL_ERAS.length; i++) {
+      this.unlockedEraIndices.add(i);
+    }
+    this.highestEraIndex = ALL_ERAS.length - 1;
+    this.hud.setEraWarpPulse(true);
+    this.suppressSave = false;
+    this.saveGameState();
+    this.screens.showToast('🚀 全4時代の時代ワープを解放しました！');
   }
 
   /** 歴史の壁（ボトルネック）を発生させ、警告バナー・効果音・カメラ振動を起動 */
@@ -1115,11 +1690,7 @@ class JapanHistoryAutomationGame {
   private readonly handleActionKeyDown = (ev: KeyboardEvent): void => {
     if (ev.repeat) return;
     if (ev.code !== 'Space' && ev.code !== 'ShiftLeft' && ev.code !== 'ShiftRight') return;
-    const anyModalOpen =
-      this.hud.isUpgradeModalOpen() ||
-      this.dramaModal.isOpen() ||
-      this.phase4Ui.isAnyModalOpen();
-    if (anyModalOpen) return;
+    if (this.screenMode !== 'playing' || this.isAnyOverlayBlocking()) return;
     if (ev.code === 'Space') {
       ev.preventDefault();
     }
@@ -1127,34 +1698,71 @@ class JapanHistoryAutomationGame {
   };
 
   private readonly handleVisibilityChange = (): void => {
-    if (document.visibilityState === 'hidden' && !this.suppressSave) {
+    if (
+      document.visibilityState === 'hidden' &&
+      !this.suppressSave &&
+      (this.screenMode !== 'title' || this.saveSystem.hasSavedGame())
+    ) {
       this.saveGameState();
     }
   };
 
   private readonly handlePageHide = (): void => {
-    if (!this.suppressSave) {
+    if (!this.suppressSave && (this.screenMode !== 'title' || this.saveSystem.hasSavedGame())) {
       this.saveGameState();
     }
   };
 
   private readonly loop = (now: number): void => {
-    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) / 1000));
+    requestAnimationFrame(this.loop);
+
+    const elapsedMs = now - this.lastFrameTime;
+    if (this.targetFps === 30 && elapsedMs < 1000 / 31) {
+      return;
+    }
+
+    const dt = Math.min(0.06, Math.max(0.001, elapsedMs / 1000));
     this.lastFrameTime = now;
     this.elapsedSec += dt;
 
-    this.updateGameplay(dt);
+    if (this.screenMode === 'playing') {
+      this.updateGameplay(dt);
+    } else {
+      this.updateIdleBackground(dt);
+    }
     this.renderer.render(this.scene, this.isoCamera.camera);
-
-    requestAnimationFrame(this.loop);
   };
+
+  /** タイトル画面・ワープ画面・会話モーダル中の背景3Dアイドリング（ゲーム進行は一時停止） */
+  private updateIdleBackground(dt: number): void {
+    this.offscreenIndicators.hideAll();
+    this.world.update(dt * 0.45, this.elapsedSec, this.player.position);
+    this.frontierSystem.update(0, this.elapsedSec, this.player.position);
+    this.levelUpFx.update(dt, this.player.position);
+
+    if (this.screenMode === 'title') {
+      const era = this.getCurrentEra();
+      const orbitRadius = Math.hypot(110, 110);
+      const orbitAngle = Math.PI * 0.25 + Math.sin(this.elapsedSec * 0.18) * 0.36;
+      const lookX = 0;
+      const lookZ = -2.2;
+      this.isoCamera.camera.position.set(
+        lookX + Math.sin(orbitAngle) * orbitRadius,
+        89.375,
+        lookZ + Math.cos(orbitAngle) * orbitRadius
+      );
+      this.isoCamera.camera.lookAt(lookX, 0, lookZ);
+      const titleZoom = era.cameraBaseZoom * 0.88;
+      if (Math.abs(this.isoCamera.camera.zoom - titleZoom) > 0.002) {
+        this.isoCamera.camera.zoom = THREE.MathUtils.lerp(this.isoCamera.camera.zoom, titleZoom, Math.min(1, dt * 4));
+        this.isoCamera.camera.updateProjectionMatrix();
+      }
+    }
+  }
 
   private updateGameplay(dt: number): void {
     const era = this.getCurrentEra();
-    const anyModalOpen =
-      this.hud.isUpgradeModalOpen() ||
-      this.dramaModal.isOpen() ||
-      this.phase4Ui.isAnyModalOpen();
+    const anyModalOpen = this.isAnyOverlayBlocking();
 
     const weatherEvent = this.weatherSystem.update(
       anyModalOpen ? 0 : dt,
@@ -1648,11 +2256,38 @@ class JapanHistoryAutomationGame {
       }
     }
 
-    // 5b. RPGフロンティア関所への自動投資・宝箱開封・バフ祠起動
+    // 5b. RPGフロンティア村人会話・関所への自動投資・宝箱開封・バフ祠起動
     this.frontierGateCurrencyCooldown = Math.max(0, this.frontierGateCurrencyCooldown - dt);
     this.frontierGateMaterialCooldown = Math.max(0, this.frontierGateMaterialCooldown - dt);
     this.frontierMissionFocusTimer = Math.max(0, this.frontierMissionFocusTimer - dt);
+    this.gateTalkHintCooldown = Math.max(0, this.gateTalkHintCooldown - dt);
     if (!anyModalOpen) {
+      // 村人NPC接近検知＆「💬 話す」ボタン表示（アクティブ未会話村人は自動で会話モーダル起動）
+      const nearbyVillager = this.frontierSystem.findNearbyVillager(px, pz, 2.5);
+      this.nearbyVillager = nearbyVillager;
+      if (nearbyVillager) {
+        this.hud.updateTalkButton({
+          visible: true,
+          villagerName: nearbyVillager.zone.villager.name,
+          icon: nearbyVillager.zone.villager.icon,
+          alreadyTalked: nearbyVillager.alreadyTalked,
+        });
+        const snapForTalk = this.frontierSystem.getStateSnapshot(this.player.position);
+        if (
+          snapForTalk.activeZone &&
+          nearbyVillager.zone.id === snapForTalk.activeZone.id &&
+          !nearbyVillager.alreadyTalked
+        ) {
+          const cooldownUntil = this.villagerAutoOpenCooldownByZone.get(nearbyVillager.zone.id) ?? -999;
+          if (this.elapsedSec >= cooldownUntil) {
+            this.openVillagerDialogue(nearbyVillager.zone);
+            return;
+          }
+        }
+      } else {
+        this.hud.updateTalkButton({ visible: false });
+      }
+
       const activeGatePos = this.frontierSystem.getActiveGateWorldPos();
       if (activeGatePos) {
         const gDx = px - activeGatePos.x;
@@ -1661,74 +2296,86 @@ class JapanHistoryAutomationGame {
           const gateZone = activeGatePos.zone;
           const gateZoneId = gateZone.id;
           const gateTargetZ = activeGatePos.z - 0.65;
+          const needsVillagerTalk =
+            gateZone.mission.requireTalkToVillager &&
+            !this.frontierSystem.hasTalkedToVillager(gateZoneId);
 
-          // 通貨チャネル
-          if (this.frontierGateCurrencyCooldown <= 0) {
-            const availCurr = this.frontierSystem.canReserveGateCurrency(gateZoneId);
-            if (this.currency > 0 && availCurr > 0) {
-              const totalCost = Math.max(1, gateZone.mission.currencyCost);
-              const chunk = Math.max(1, Math.ceil(totalCost / 14));
-              const spend = Math.min(chunk, this.currency, availCurr);
-              this.currency -= spend;
-              this.frontierSystem.reserveGateCurrency(gateZoneId, spend);
-              this.frontierGateCurrencyCooldown = 0.064;
-
-              const progressRatio = 1 - Math.max(0, availCurr - spend) / totalCost;
-              this.juice.playPadInvest(progressRatio);
-
-              this.currencySystem.spawnFlyingItem({
-                kind: 'bale',
-                startX: px,
-                startY: 0.78,
-                startZ: pz,
-                endX: activeGatePos.x - 0.18,
-                endY: 0.52,
-                endZ: gateTargetZ,
-                arcHeight: 1.5,
-                duration: 0.23,
-                onComplete: () => {
-                  const unlockedNow = this.frontierSystem.investGateCurrency(gateZoneId, spend);
-                  this.handleFrontierGateInvestOutcome(gateZone, unlockedNow);
-                },
-              });
+          if (needsVillagerTalk) {
+            if (this.gateTalkHintCooldown <= 0) {
+              this.gateTalkHintCooldown = 4.0;
+              this.hud.showTriviaToast(
+                `💬 まず「${gateZone.villager.name}」に話しかけて出来事を聞こう！`
+              );
             }
-          }
+          } else {
+            // 通貨チャネル
+            if (this.frontierGateCurrencyCooldown <= 0) {
+              const availCurr = this.frontierSystem.canReserveGateCurrency(gateZoneId);
+              if (this.currency > 0 && availCurr > 0) {
+                const totalCost = Math.max(1, gateZone.mission.currencyCost);
+                const chunk = Math.max(1, Math.ceil(totalCost / 14));
+                const spend = Math.min(chunk, this.currency, availCurr);
+                this.currency -= spend;
+                this.frontierSystem.reserveGateCurrency(gateZoneId, spend);
+                this.frontierGateCurrencyCooldown = 0.064;
 
-          // 資材チャネル
-          if (
-            this.frontierGateMaterialCooldown <= 0 &&
-            gateZone.mission.materials &&
-            gateZone.mission.materials.length > 0
-          ) {
-            for (let m = 0; m < gateZone.mission.materials.length; m++) {
-              const req = gateZone.mission.materials[m];
-              if (!req) continue;
-              if (this.frontierSystem.canReserveGateMaterial(gateZoneId, req.itemId) <= 0) continue;
-              const entry = this.player.popCargoByItem(req.itemId);
-              if (!entry) continue;
+                const progressRatio = 1 - Math.max(0, availCurr - spend) / totalCost;
+                this.juice.playPadInvest(progressRatio);
 
-              this.frontierGateMaterialCooldown = 0.09;
-              this.frontierSystem.reserveGateMaterial(gateZoneId, req.itemId, 1);
-              this.juice.playPadInvest(0.68);
-              this.player.getStackTopWorldPosition(this.tempVecA);
+                this.currencySystem.spawnFlyingItem({
+                  kind: 'bale',
+                  startX: px,
+                  startY: 0.78,
+                  startZ: pz,
+                  endX: activeGatePos.x - 0.18,
+                  endY: 0.52,
+                  endZ: gateTargetZ,
+                  arcHeight: 1.5,
+                  duration: 0.23,
+                  onComplete: () => {
+                    const unlockedNow = this.frontierSystem.investGateCurrency(gateZoneId, spend);
+                    this.handleFrontierGateInvestOutcome(gateZone, unlockedNow);
+                  },
+                });
+              }
+            }
 
-              this.currencySystem.spawnFlyingItem({
-                kind: 'sheaf',
-                itemId: req.itemId,
-                startX: this.tempVecA.x,
-                startY: this.tempVecA.y + 0.1,
-                startZ: this.tempVecA.z,
-                endX: activeGatePos.x + 0.18,
-                endY: 0.62,
-                endZ: gateTargetZ,
-                arcHeight: 1.4,
-                duration: 0.23,
-                onComplete: () => {
-                  const unlockedNow = this.frontierSystem.investGateMaterial(gateZoneId, req.itemId, 1);
-                  this.handleFrontierGateInvestOutcome(gateZone, unlockedNow);
-                },
-              });
-              break;
+            // 資材チャネル
+            if (
+              this.frontierGateMaterialCooldown <= 0 &&
+              gateZone.mission.materials &&
+              gateZone.mission.materials.length > 0
+            ) {
+              for (let m = 0; m < gateZone.mission.materials.length; m++) {
+                const req = gateZone.mission.materials[m];
+                if (!req) continue;
+                if (this.frontierSystem.canReserveGateMaterial(gateZoneId, req.itemId) <= 0) continue;
+                const entry = this.player.popCargoByItem(req.itemId);
+                if (!entry) continue;
+
+                this.frontierGateMaterialCooldown = 0.09;
+                this.frontierSystem.reserveGateMaterial(gateZoneId, req.itemId, 1);
+                this.juice.playPadInvest(0.68);
+                this.player.getStackTopWorldPosition(this.tempVecA);
+
+                this.currencySystem.spawnFlyingItem({
+                  kind: 'sheaf',
+                  itemId: req.itemId,
+                  startX: this.tempVecA.x,
+                  startY: this.tempVecA.y + 0.1,
+                  startZ: this.tempVecA.z,
+                  endX: activeGatePos.x + 0.18,
+                  endY: 0.62,
+                  endZ: gateTargetZ,
+                  arcHeight: 1.4,
+                  duration: 0.23,
+                  onComplete: () => {
+                    const unlockedNow = this.frontierSystem.investGateMaterial(gateZoneId, req.itemId, 1);
+                    this.handleFrontierGateInvestOutcome(gateZone, unlockedNow);
+                  },
+                });
+                break;
+              }
             }
           }
         }
@@ -1972,11 +2619,8 @@ class JapanHistoryAutomationGame {
     }
     this.world.setUpgradeTentAffordable(affordable > 0);
 
-    // 画面外方向ガイドインジケーター（モーダル・進化ドラマ表示中は非表示）
-    const hideGuidesNow =
-      this.hud.isUpgradeModalOpen() ||
-      this.dramaModal.isOpen() ||
-      this.phase4Ui.isAnyModalOpen();
+    // 画面外方向ガイドインジケーター（モーダル・進化ドラマ・別画面表示中は非表示）
+    const hideGuidesNow = this.screenMode !== 'playing' || this.isAnyOverlayBlocking();
     if (hideGuidesNow) {
       this.offscreenIndicators.hideAll();
     } else {
@@ -2306,11 +2950,7 @@ class JapanHistoryAutomationGame {
 
   /** 疾風ダッシュ＆一括収集衝撃波を発動 */
   private triggerPlayerDash(): boolean {
-    const anyModalOpen =
-      this.hud.isUpgradeModalOpen() ||
-      this.dramaModal.isOpen() ||
-      this.phase4Ui.isAnyModalOpen();
-    if (anyModalOpen) return false;
+    if (this.screenMode !== 'playing' || this.isAnyOverlayBlocking()) return false;
 
     const era = this.getCurrentEra();
     const camAz = this.isoCamera.getCurrentAzimuth();
@@ -2761,6 +3401,111 @@ class JapanHistoryAutomationGame {
 
   private updateOffscreenGuides(era: EraConfig, px: number, pz: number): void {
     this.guideTargetsScratch.length = 0;
+
+    // RPG 9エリア冒険モードの最優先ガイド：
+    // 1) 未会話のアクティブ村人 → 2) 必要資材の採取エリア or アクティブ関所
+    const missionTarget = this.frontierSystem.getActiveMissionTargetWorldPos();
+    const frontierSnap = this.frontierSystem.getStateSnapshot(this.player.position);
+    if (missionTarget) {
+      if (missionTarget.kind === 'villager') {
+        const villagerGuide = this.setGuideSlot(
+          0,
+          `guide_villager:${missionTarget.zoneId}`,
+          missionTarget.x,
+          missionTarget.z,
+          '💬',
+          missionTarget.label,
+          '#ffe066'
+        );
+        this.guideTargetsScratch.push(villagerGuide);
+        this.offscreenIndicators.update(
+          this.guideTargetsScratch,
+          this.isoCamera.camera,
+          this.player.position,
+          window.innerWidth,
+          window.innerHeight
+        );
+        return;
+      }
+
+      if (missionTarget.kind === 'gate' && frontierSnap.activeGate) {
+        const ag = frontierSnap.activeGate;
+        let carriesNeededMaterial = false;
+        let missingCrossAreaReq: {
+          areaIndex: number;
+          icon: string;
+          label: string;
+        } | null = null;
+
+        for (let i = 0; i < ag.requirements.length; i++) {
+          const req = ag.requirements[i];
+          if (!req || req.itemId === 'currency' || req.remaining <= 0) continue;
+          if (this.player.countCargoByItem(req.itemId) > 0) {
+            carriesNeededMaterial = true;
+          } else if (
+            !missingCrossAreaReq &&
+            req.sourceAreaIndex !== undefined &&
+            req.sourceAreaIndex !== frontierSnap.playerCurrentArea &&
+            this.frontierSystem.isAreaAccessible(req.sourceAreaIndex)
+          ) {
+            missingCrossAreaReq = {
+              areaIndex: req.sourceAreaIndex,
+              icon: req.icon,
+              label: req.label,
+            };
+          }
+        }
+
+        const readyToDeliver =
+          ag.readyToClear ||
+          this.canPlayerAffordGate(ag) ||
+          carriesNeededMaterial ||
+          (ag.remainingCurrency > 0 && this.currency >= ag.remainingCurrency);
+
+        if (!readyToDeliver && missingCrossAreaReq) {
+          const areaPos = this.frontierSystem.getAreaSpawnWorldPos(missingCrossAreaReq.areaIndex);
+          const matGuide = this.setGuideSlot(
+            0,
+            `guide_res_area:${missingCrossAreaReq.areaIndex}`,
+            areaPos.x,
+            areaPos.z,
+            missingCrossAreaReq.icon,
+            `${missingCrossAreaReq.label}(エリア${missingCrossAreaReq.areaIndex})`,
+            '#7dd3fc'
+          );
+          const gateGuide = this.setGuideSlot(
+            1,
+            `guide_frontier:${missionTarget.zoneId}`,
+            missionTarget.x,
+            missionTarget.z,
+            '⚔️',
+            `エリア${missionTarget.zoneIndex}関所`,
+            '#ffcf5c'
+          );
+          this.guideTargetsScratch.push(matGuide, gateGuide);
+        } else {
+          const gateGuide = this.setGuideSlot(
+            0,
+            `guide_frontier:${missionTarget.zoneId}`,
+            missionTarget.x,
+            missionTarget.z,
+            readyToDeliver ? '✅' : '⚔️',
+            readyToDeliver ? '関所へ納品' : `エリア${missionTarget.zoneIndex}関所`,
+            readyToDeliver ? '#6ee787' : '#ffcf5c'
+          );
+          this.guideTargetsScratch.push(gateGuide);
+        }
+
+        this.offscreenIndicators.update(
+          this.guideTargetsScratch,
+          this.isoCamera.camera,
+          this.player.position,
+          window.innerWidth,
+          window.innerHeight
+        );
+        return;
+      }
+    }
 
     const treasurePos = this.treasureSystem.getActivePosition();
     let nearestVisiblePad: ExpansionPadRuntime | null = null;
@@ -3697,14 +4442,40 @@ class JapanHistoryAutomationGame {
     );
     this.spawnCurrencyFountain(px, pz - 1.2, px, pz, 10);
 
-    const discoverySubtitle =
-      reward > 0
-        ? `${zone.subtitle}｜報酬 ${era.currencyIcon}+${reward.toLocaleString('ja-JP')}${era.currencyUnit}`
-        : `${zone.subtitle} — ${zone.clearLine}`;
-    this.hud.showFrontierDiscoveryBanner(`⚔️ 新エリア解放！ ${zone.name}`, discoverySubtitle);
+    const snapAfterUnlock = this.frontierSystem.getStateSnapshot(this.player.position);
+    if (snapAfterUnlock.isEraCompleted) {
+      const nextEraIdx = this.currentEraIndex + 1;
+      const nextEra = ALL_ERAS[nextEraIdx] ?? null;
+      if (nextEra) {
+        this.unlockedEraIndices.add(nextEraIdx);
+        this.highestEraIndex = Math.max(this.highestEraIndex, nextEraIdx);
+        this.hud.showEraClearPrompt(nextEra.name);
+        this.hud.setEraWarpPulse(true);
+        this.hud.showFrontierDiscoveryBanner(
+          `🏆 ${era.name} 9エリア全制覇！`,
+          `🗺️ 時代ワープ画面から「${nextEra.name}」へ進めます！`
+        );
+      } else {
+        this.hud.showEraClearPrompt(null);
+        this.hud.showFrontierDiscoveryBanner(
+          `🏆 ${era.name} 9エリア全制覇！`,
+          '🎉 全時代の開拓冒険コンプリートおめでとうございます！'
+        );
+      }
+    } else {
+      const discoverySubtitle =
+        reward > 0
+          ? `${zone.incidentTitle}解決｜報酬 ${era.currencyIcon}+${reward.toLocaleString('ja-JP')}${era.currencyUnit}`
+          : `${zone.incidentTitle}解決 — ${zone.clearLine}`;
+      this.hud.showFrontierDiscoveryBanner(
+        `⚔️ エリア${zone.zoneIndex}クリア！ ${zone.name}`,
+        discoverySubtitle
+      );
+    }
 
     this.suppressSave = false;
     this.saveGameState();
+    this.syncFrontierHud(era, this.screenMode !== 'playing');
   }
 
   private openFrontierChestReward(
@@ -3786,6 +4557,112 @@ class JapanHistoryAutomationGame {
 
   private syncFrontierHud(era: EraConfig, anyModalOpen: boolean): void {
     const snap = this.frontierSystem.getStateSnapshot(this.player.position);
+    const eraShortName = ERA_SHORT_NAMES[era.id];
+    const nextEraIdx = this.currentEraIndex + 1;
+    const nextEra = ALL_ERAS[nextEraIdx] ?? null;
+    const nextEraUnlocked = nextEra !== null && this.unlockedEraIndices.has(nextEraIdx);
+
+    // 上部ミニマル目標バー（唯一の明確なエリアクリア指示）を更新
+    if (snap.isEraCompleted) {
+      this.hud.updateMinimalObjective({
+        eraShortName,
+        areaIndex: snap.playerCurrentArea,
+        totalAreas: snap.totalZones,
+        areaName: snap.currentZoneName,
+        objectiveText: nextEra
+          ? `🚀 9エリア制覇！🗺️から「${nextEra.name}」へワープしよう！`
+          : '🏆 全時代の9エリア冒険を完全制覇！',
+        requirements: [],
+        progressRatio: 1,
+        readyToClear: true,
+        warpUnlockedPulse: nextEraUnlocked,
+      });
+      if (nextEra) {
+        this.hud.showEraClearPrompt(nextEra.name);
+      } else {
+        this.hud.hideEraClearPrompt();
+      }
+    } else if (snap.activeGate) {
+      const ag = snap.activeGate;
+      const villagerName = snap.activeZone?.villager.name ?? ag.guideName;
+      this.hud.hideEraClearPrompt();
+
+      if (ag.requireTalkToVillager && !ag.hasTalked) {
+        this.hud.updateMinimalObjective({
+          eraShortName,
+          areaIndex: snap.playerCurrentArea,
+          totalAreas: snap.totalZones,
+          areaName: snap.currentZoneName,
+          objectiveText: `💬 ${villagerName}に話しかけよう（${ag.incidentTitle}）`,
+          requirements: [],
+          progressRatio: 0,
+          readyToClear: false,
+          warpUnlockedPulse: nextEraUnlocked,
+        });
+      } else {
+        this.minimalReqsScratch.length = 0;
+        let progressSum = 0;
+        let progressCount = 0;
+
+        for (let i = 0; i < ag.requirements.length; i++) {
+          const req = ag.requirements[i];
+          if (!req) continue;
+          const total = Math.max(1, req.total);
+          const delivered = Math.max(0, total - req.remaining);
+
+          if (req.itemId === 'currency') {
+            const done = req.remaining <= 0;
+            const effectiveCurrent = done
+              ? total
+              : Math.min(total, delivered + Math.floor(this.currency));
+            this.minimalReqsScratch.push({
+              icon: req.icon,
+              label: req.label,
+              remaining: req.remaining,
+              current: effectiveCurrent,
+              total,
+              done,
+            });
+            progressSum += Math.min(1, effectiveCurrent / total);
+            progressCount += 1;
+          } else {
+            const done = req.remaining <= 0;
+            const carried = this.player.countCargoByItem(req.itemId);
+            const effectiveCurrent = done ? total : Math.min(total, delivered + carried);
+            const areaHint = req.sourceAreaHint || getResourceAreaHint(era.id, req.itemId);
+            this.minimalReqsScratch.push({
+              icon: req.icon,
+              label: req.label,
+              remaining: req.remaining,
+              current: effectiveCurrent,
+              total,
+              areaHint,
+              done,
+            });
+            progressSum += Math.min(1, effectiveCurrent / total);
+            progressCount += 1;
+          }
+        }
+
+        const readyToClear = ag.readyToClear || this.canPlayerAffordGate(ag);
+        const progressRatio = progressCount > 0 ? Math.min(1, progressSum / progressCount) : 1;
+        const objectiveText = readyToClear
+          ? `⚔️ 準備OK！エリア${ag.zoneIndex}の関所へ届けてクリアしよう`
+          : `📦 エリア${ag.zoneIndex}の関所へ届けよう（${ag.incidentTitle}）`;
+
+        this.hud.updateMinimalObjective({
+          eraShortName,
+          areaIndex: snap.playerCurrentArea,
+          totalAreas: snap.totalZones,
+          areaName: snap.currentZoneName,
+          objectiveText,
+          requirements: this.minimalReqsScratch,
+          progressRatio,
+          readyToClear,
+          warpUnlockedPulse: nextEraUnlocked,
+        });
+      }
+    }
 
     let activeBuffText: string | null = null;
     if (snap.activeBuff && snap.activeBuff.remainingSec > 0) {
@@ -4094,6 +4971,7 @@ class JapanHistoryAutomationGame {
       wallTriggeredInCurrentEra: this.wallTriggeredInCurrentEra,
       unlockedTriviaIds: Array.from(this.unlockedTriviaIds),
       aiAutoUpgradeEnabled: this.aiAutoEnabled,
+      targetFps: this.targetFps,
       soundEnabled: this.juice.isSoundEnabled(),
       hapticsEnabled: this.juice.isHapticsEnabled(),
       lastSavedTimestamp: Date.now() - safeSec * 1000,
@@ -4119,14 +4997,18 @@ class JapanHistoryAutomationGame {
     });
   }
 
-  private resetSave(): void {
+  private resetSave(showToast = true): void {
     this.phase4Ui.closeAllModals();
     this.hud.closeUpgradeModal();
+    this.screens.closeDialogue(false);
+    this.screens.closeEraWarpScreen(false);
     this.dramaModal.hideWallBanner();
     this.suppressSave = true;
     this.saveSystem.clear();
 
     this.highestEraIndex = 0;
+    this.unlockedEraIndices = new Set<number>([0]);
+    this.pendingOfflineReward = null;
     this.carryLevel = 1;
     this.speedLevel = 1;
     this.gatherPowerLevel = 1;
@@ -4141,7 +5023,10 @@ class JapanHistoryAutomationGame {
     this.selectedPolicyIds.clear();
     this.pendingPolicyPicks = 0;
     this.rareDefeatedCount = 0;
-    this.frontierSaveState = {};
+    this.frontierSaveState = { unlockedEraIndices: [0] };
+    this.nearbyVillager = null;
+    this.villagerAutoOpenCooldownByZone.clear();
+    this.gateTalkHintCooldown = 0;
     this.addiction.restoreMissionState(0, 0);
 
     this.isoCamera.resetAzimuth();
@@ -4151,7 +5036,11 @@ class JapanHistoryAutomationGame {
     this.vipCooldownRemaining = 0;
     this.automation.setFeverMultiplier(1.0);
     this.phase4Ui.updateLiveBanners(false, 0, 0);
-    this.hud.showTriviaToast('🗑️ セーブデータを初期化しました！縄文・弥生時代からスタートします');
+    this.hud.setEraWarpPulse(false);
+    this.hud.hideEraClearPrompt();
+    if (showToast) {
+      this.screens.showToast('🗑️ セーブデータを初期化しました！縄文・弥生時代からスタートします');
+    }
   }
 
   private saveGameState(): void {
@@ -4163,6 +5052,7 @@ class JapanHistoryAutomationGame {
     const playerCarriedItems = this.player.getCarriedItemsSnapshot();
     const missionSave = this.addiction.getMissionSaveState();
     this.frontierSaveState = this.frontierSystem.exportSaveState(this.frontierSaveState);
+    this.frontierSaveState.unlockedEraIndices = Array.from(this.unlockedEraIndices).sort((a, b) => a - b);
 
     this.saveSystem.save({
       currentEraIndex: this.currentEraIndex,
@@ -4186,6 +5076,7 @@ class JapanHistoryAutomationGame {
       wallTriggeredInCurrentEra: this.wallTriggeredInCurrentEra,
       unlockedTriviaIds: Array.from(this.unlockedTriviaIds),
       aiAutoUpgradeEnabled: this.aiAutoEnabled,
+      targetFps: this.targetFps,
       soundEnabled: this.juice.isSoundEnabled(),
       hapticsEnabled: this.juice.isHapticsEnabled(),
       frontier: this.frontierSaveState,
@@ -4203,6 +5094,10 @@ class JapanHistoryAutomationGame {
         const sawmill = this.jomonSystem.sawmillStation;
         const towerPos = this.currencySystem.getTowerPosition();
         return {
+          screenMode: this.screenMode,
+          targetFps: this.targetFps,
+          debugUnlocked: this.screens.isDebugUnlocked(),
+          unlockedEraIndices: Array.from(this.unlockedEraIndices).sort((a, b) => a - b),
           eraId: era.id,
           eraIndex: this.currentEraIndex,
           eraName: era.name,
@@ -4377,7 +5272,10 @@ class JapanHistoryAutomationGame {
               totalZones: fs.totalZones,
               activeZoneIndex: fs.activeZoneIndex,
               playerCurrentZone: fs.playerCurrentZone,
+              playerCurrentArea: fs.playerCurrentArea,
               currentZoneName: fs.currentZoneName,
+              activeMissionHasTalked: fs.activeMissionHasTalked,
+              isEraCompleted: fs.isEraCompleted,
               activeGatePos: fs.activeGate
                 ? {
                     x: Number(fs.activeGate.worldX.toFixed(2)),
@@ -4408,6 +5306,21 @@ class JapanHistoryAutomationGame {
       },
       unlockNextFrontierGate: () => {
         return this.debugUnlockNextFrontierGate(false);
+      },
+      clearCurrentEra: () => {
+        this.debugClearCurrentEraAllAreas();
+      },
+      unlockAllEras: () => {
+        this.debugUnlockAllEras();
+      },
+      openWarpScreen: () => {
+        this.openEraWarpScreen();
+      },
+      openActiveVillagerDialogue: () => {
+        const snap = this.frontierSystem.getStateSnapshot(this.player.position);
+        if (!snap.activeZone) return false;
+        this.openVillagerDialogue(snap.activeZone);
+        return true;
       },
       triggerWallNow: () => {
         this.triggerWallEvent();
