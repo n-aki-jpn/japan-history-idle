@@ -37,13 +37,16 @@ export interface EraWarpCardView {
   isCurrent: boolean;
 }
 
-/** 時代ワープ画面：現在時代のエリア行1件分のビューモデル */
+/** 時代ワープ画面：現在時代の3×3エリアセル1件分のビューモデル */
 export interface AreaMapRowView {
   areaIndex: number;
+  gridCol: -1 | 0 | 1;
+  gridRow: -1 | 0 | 1;
   name: string;
   incidentTitle: string;
   resourceIcon: string;
   resourceLabel: string;
+  specialtySummary: string;
   status: 'cleared' | 'active' | 'locked';
   unlocked: boolean;
   isPlayerHere?: boolean;
@@ -144,12 +147,14 @@ export class TitleAndWarpScreens {
     document.querySelector<HTMLButtonElement>(`#secret-debug-panel #debug-era-${i}`)
   );
 
-  // 3. 時代ワープ＆9エリアマップ画面
+  // 3. 時代ワープ＆9エリア3×3マップ画面
   private readonly warpScreen = document.getElementById('era-warp-screen') as HTMLElement | null;
   private readonly warpCloseBtn = document.getElementById('era-warp-close-btn') as HTMLButtonElement | null;
   private readonly warpEraList = document.getElementById('era-warp-card-list') as HTMLElement | null;
   private readonly warpCurrentEraTitle = document.getElementById('warp-current-era-title') as HTMLElement | null;
   private readonly warpAreaList = document.getElementById('era-area-list') as HTMLElement | null;
+  private readonly warpAreaGrid = document.getElementById('era-warp-area-list') as HTMLElement | null;
+  private readonly warpActiveIncidentCard = document.getElementById('era-active-incident-card') as HTMLElement | null;
 
   // 4. RPG村人会話モーダル
   private readonly dialogueModal = document.getElementById('dialogue-modal') as HTMLElement | null;
@@ -369,7 +374,8 @@ export class TitleAndWarpScreens {
       }
     });
 
-    this.warpAreaList?.addEventListener('click', (ev) => {
+    const areaGridTarget = this.warpAreaGrid ?? this.warpAreaList;
+    areaGridTarget?.addEventListener('click', (ev) => {
       const target = ev.target;
       if (!(target instanceof HTMLElement)) return;
       const btn = target.closest<HTMLButtonElement>('button[data-travel-area]');
@@ -584,7 +590,7 @@ export class TitleAndWarpScreens {
   public openEraWarpScreen(data: EraWarpScreenData): void {
     this.renderEraWarpCards(data.eras);
     if (this.warpCurrentEraTitle) {
-      this.warpCurrentEraTitle.textContent = `🧭 ${data.currentEraName} 9エリア冒険マップ`;
+      this.warpCurrentEraTitle.textContent = `🧭 ${data.currentEraName} 3×3 冒険マップ`;
     }
     this.renderAreaMapList(data.currentEraAreas);
 
@@ -696,73 +702,157 @@ export class TitleAndWarpScreens {
     this.warpEraList.replaceChildren(frag);
   }
 
+  private formatSpecialtyTag(area: AreaMapRowView): string {
+    const raw = (area.specialtySummary || area.resourceLabel || '').trim();
+    const cleaned = raw.replace(/^「/, '').replace(/」$/, '').trim();
+    return cleaned || area.resourceLabel;
+  }
+
   private renderAreaMapList(areas: AreaMapRowView[]): void {
-    if (!this.warpAreaList) return;
+    const gridEl = this.warpAreaGrid ?? this.warpAreaList;
+    if (!gridEl) return;
+
+    // 物理3×3配置（上段 row=-1: NW/N/NE、中段 row=0: W/Center/E、下段 row=+1: SW/S/SE）順に並べる
+    const ordered = [...areas].sort((a, b) => {
+      if (a.gridRow !== b.gridRow) return a.gridRow - b.gridRow;
+      if (a.gridCol !== b.gridCol) return a.gridCol - b.gridCol;
+      return a.areaIndex - b.areaIndex;
+    });
+
     const frag = document.createDocumentFragment();
 
-    for (const area of areas) {
-      const row = document.createElement('div');
-      row.className = `area-map-row is-${area.status}`;
-      if (area.isPlayerHere) row.classList.add('is-here');
+    for (const area of ordered) {
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.id = `area-travel-btn-${area.areaIndex}`;
+      cell.className = `area-grid-cell is-${area.status}`;
+      if (area.isPlayerHere) cell.classList.add('is-here');
+      if (area.unlocked) cell.classList.add('is-unlocked');
+      if (area.areaIndex === 1) cell.classList.add('is-start');
 
-      const numBadge = document.createElement('div');
-      numBadge.className = 'area-map-num';
-      numBadge.textContent = String(area.areaIndex);
+      cell.dataset.travelArea = String(area.areaIndex);
+      cell.dataset.gridCol = String(area.gridCol);
+      cell.dataset.gridRow = String(area.gridRow);
+      cell.style.gridColumn = String(area.gridCol + 2);
+      cell.style.gridRow = String(area.gridRow + 2);
+      cell.disabled = !area.unlocked;
 
-      const main = document.createElement('div');
-      main.className = 'area-map-main';
-
-      const titleLine = document.createElement('div');
-      titleLine.className = 'area-map-title';
-      const statusIcon = area.status === 'cleared' ? '✅' : area.status === 'active' ? '⚔️' : '🔒';
-      titleLine.textContent = `${area.areaIndex}. ${area.name} — ${area.incidentTitle} ${statusIcon}`;
-
-      const metaLine = document.createElement('div');
-      metaLine.className = 'area-map-meta';
-
-      const resChip = document.createElement('span');
-      resChip.className = 'area-resource-chip';
-      resChip.textContent = `${area.resourceIcon} ${area.resourceLabel}`;
-
-      const stateChip = document.createElement('span');
-      stateChip.className = `area-state-chip is-${area.status}`;
-      stateChip.textContent =
-        area.status === 'cleared'
-          ? '解決済'
+      const specialtyTag = this.formatSpecialtyTag(area);
+      const statusIcon = area.isPlayerHere
+        ? '📍'
+        : area.status === 'cleared'
+          ? '✅'
+          : area.status === 'active'
+            ? '⚔️'
+            : '🔒';
+      const statusLabel = area.isPlayerHere
+        ? '現在地'
+        : area.status === 'cleared'
+          ? 'クリア済'
           : area.status === 'active'
             ? '進行中'
             : '未解放';
 
-      metaLine.append(resChip, stateChip);
+      cell.setAttribute(
+        'aria-label',
+        area.unlocked
+          ? `エリア${area.areaIndex} ${area.name}（${specialtyTag}・${statusLabel}）へ移動`
+          : `エリア${area.areaIndex} ${area.name}（${specialtyTag}・未解放）`
+      );
 
-      if (area.isPlayerHere) {
-        const hereChip = document.createElement('span');
-        hereChip.className = 'area-here-chip';
-        hereChip.textContent = '📍 現在地';
-        metaLine.appendChild(hereChip);
-      }
+      // 上段：エリア番号バッジ（1..9）＋ 状態アイコン
+      const topRow = document.createElement('div');
+      topRow.className = 'area-grid-cell-top';
 
-      main.append(titleLine, metaLine);
+      const numBadge = document.createElement('span');
+      numBadge.className = 'area-grid-num';
+      numBadge.textContent = String(area.areaIndex);
 
-      const travelBtn = document.createElement('button');
-      travelBtn.type = 'button';
-      travelBtn.id = `area-travel-btn-${area.areaIndex}`;
-      travelBtn.className = 'area-travel-btn';
-      travelBtn.dataset.travelArea = String(area.areaIndex);
-      if (area.unlocked) {
-        travelBtn.textContent = '移動';
-        travelBtn.disabled = false;
-      } else {
-        travelBtn.textContent = '🔒';
-        travelBtn.disabled = true;
-        travelBtn.setAttribute('aria-label', `エリア${area.areaIndex}は未解放`);
-      }
+      const statusEl = document.createElement('span');
+      statusEl.className = 'area-grid-status';
+      statusEl.textContent = statusIcon;
+      statusEl.setAttribute('aria-hidden', 'true');
 
-      row.append(numBadge, main, travelBtn);
-      frag.appendChild(row);
+      topRow.append(numBadge, statusEl);
+
+      // 中央：そのエリア固有の1特産アイコン
+      const iconWrap = document.createElement('div');
+      iconWrap.className = 'area-grid-icon';
+      iconWrap.textContent = area.resourceIcon;
+      iconWrap.setAttribute('aria-hidden', 'true');
+
+      // 下段：簡潔なエリア名 ＋ 1行特産タグ
+      const nameEl = document.createElement('div');
+      nameEl.className = 'area-grid-name';
+      nameEl.textContent = area.name;
+
+      const specialtyEl = document.createElement('div');
+      specialtyEl.className = 'area-grid-specialty';
+      specialtyEl.textContent = specialtyTag;
+
+      cell.append(topRow, iconWrap, nameEl, specialtyEl);
+      frag.appendChild(cell);
     }
 
-    this.warpAreaList.replaceChildren(frag);
+    gridEl.replaceChildren(frag);
+    this.renderActiveIncidentSummary(areas);
+  }
+
+  private renderActiveIncidentSummary(areas: AreaMapRowView[]): void {
+    if (!this.warpActiveIncidentCard) return;
+    if (areas.length === 0) {
+      this.warpActiveIncidentCard.hidden = true;
+      this.warpActiveIncidentCard.replaceChildren();
+      return;
+    }
+
+    const activeArea = areas.find((a) => a.status === 'active') ?? null;
+    const allCleared = areas.every((a) => a.status === 'cleared');
+
+    const frag = document.createDocumentFragment();
+    this.warpActiveIncidentCard.classList.toggle('is-all-cleared', allCleared && !activeArea);
+
+    if (activeArea) {
+      const titleEl = document.createElement('div');
+      titleEl.className = 'era-active-incident-title';
+      titleEl.textContent = `⚔️ 進行中の事件：${activeArea.incidentTitle}`;
+
+      const metaEl = document.createElement('div');
+      metaEl.className = 'era-active-incident-meta';
+      const specialtyTag = this.formatSpecialtyTag(activeArea);
+      metaEl.textContent = `エリア${activeArea.areaIndex}「${activeArea.name}」・${activeArea.resourceIcon} ${specialtyTag}`;
+
+      frag.append(titleEl, metaEl);
+    } else if (allCleared) {
+      const titleEl = document.createElement('div');
+      titleEl.className = 'era-active-incident-title';
+      titleEl.textContent = '🏆 全9エリアの事件を制覇！';
+
+      const metaEl = document.createElement('div');
+      metaEl.className = 'era-active-incident-meta';
+      metaEl.textContent = '下の「時代ワープ」から次の時代へ旅立とう！';
+
+      frag.append(titleEl, metaEl);
+    } else {
+      const fallbackArea = areas.find((a) => a.isPlayerHere) ?? areas[0];
+      if (!fallbackArea) {
+        this.warpActiveIncidentCard.hidden = true;
+        return;
+      }
+      const titleEl = document.createElement('div');
+      titleEl.className = 'era-active-incident-title';
+      titleEl.textContent = `⚔️ 進行中の事件：${fallbackArea.incidentTitle}`;
+
+      const metaEl = document.createElement('div');
+      metaEl.className = 'era-active-incident-meta';
+      const specialtyTag = this.formatSpecialtyTag(fallbackArea);
+      metaEl.textContent = `エリア${fallbackArea.areaIndex}「${fallbackArea.name}」・${fallbackArea.resourceIcon} ${specialtyTag}`;
+
+      frag.append(titleEl, metaEl);
+    }
+
+    this.warpActiveIncidentCard.replaceChildren(frag);
+    this.warpActiveIncidentCard.hidden = false;
   }
 
   // ==========================================================================

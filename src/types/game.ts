@@ -246,10 +246,39 @@ export interface QuizItem {
   explanation: string;
 }
 
-// --- RPGフロンティア開拓システム定義（全4時代 × 9エリア = 36エリア） ---
+// --- RPGフロンティア開拓システム定義（全4時代 × 3×3グリッド9エリア = 36エリア） ---
 
-/** 時代ごとのエリア番号（1=拠点ビレッジ, 2..9=北進フロンティア8区画） */
+/** 時代ごとのエリア番号（1=中央拠点(0,0), 2..9=周囲8マスを渦巻き順に解放） */
 export type FrontierAreaIndex = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+
+/** 3×3オーバーワールドのグリッド座標（列・行ともに -1, 0, +1） */
+export type FrontierGridCoord = -1 | 0 | 1;
+
+/** 各エリアの関所ゲート配置辺（エリア9は時代ワープ大祭壇 'altar'） */
+export type FrontierGateEdge = 'east' | 'west' | 'north' | 'south' | 'altar';
+
+/** エリア内加工ステーションの3D外観スタイル */
+export type FrontierProcessorStyle =
+  | 'campfire'
+  | 'sawmill'
+  | 'forge'
+  | 'kiln'
+  | 'mill'
+  | 'furnace'
+  | 'semicon'
+  | 'robot';
+
+/** エリア固有の3D加工ステーション定義（座標はゾーン中心からのワールド相対メートル） */
+export interface FrontierProcessorDef {
+  id: string;
+  label: string;
+  inputItemId: ItemId;
+  outputItemId: ItemId;
+  processSeconds: number;
+  style: FrontierProcessorStyle;
+  localX: number;
+  localZ: number;
+}
 
 /** フロンティア関所ミッションの種別 */
 export type FrontierMissionKind = 'deliver' | 'gather_and_deliver';
@@ -336,14 +365,22 @@ export type FrontierGateStyle =
   | 'reiwa_laser_gate'
   | 'reiwa_stargate';
 
-/** 北進RPGフロンティア区画の静的マスタ定義（1時代につき9エリア） */
+/** 3×3グリッド・RPGフロンティア区画の静的マスタ定義（1時代につき縦横3マス＝9エリア） */
 export interface FrontierZoneConfig {
   id: string;
   eraId: EraId;
   zoneIndex: FrontierAreaIndex;
+  /** 3×3グリッド列座標（-1=西, 0=中央, +1=東） */
+  gridCol: FrontierGridCoord;
+  /** 3×3グリッド行座標（-1=北, 0=中央, +1=南） */
+  gridRow: FrontierGridCoord;
+  /** 次エリアへの関所ゲート配置辺（エリア9は 'altar'） */
+  gateEdge: FrontierGateEdge;
   name: string;
   subtitle: string;
-  /** 歴史イベント見出し（例: 「冬の食料危機」） */
+  /** このエリアで「これだけができる」短い1行要約（例: 「お米のみ採取」「イノシシ狩り＆焼き肉」） */
+  specialtySummary: string;
+  /** 歴史イベント見出し（例: 「冬の飢えを救う肉料理」） */
   incidentTitle: string;
   /** 歴史イベントの短い1行要約 */
   incidentSummary: string;
@@ -351,6 +388,8 @@ export interface FrontierZoneConfig {
   signatureResource: ItemId;
   /** 採取場所の短い案内（例: 「エリア3で採取」） */
   signatureResourceAreaHint: string;
+  /** このエリア専用の加工ステーション定義（加工エリアのみ設定） */
+  processor?: FrontierProcessorDef;
   /** このエリアの村人NPC定義 */
   villager: FrontierVillagerConfig;
   /** 後方互換用ガイド名（villager.name と同値） */

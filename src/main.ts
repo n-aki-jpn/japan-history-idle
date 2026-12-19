@@ -72,7 +72,7 @@ import {
   type WorkerBreakdown,
 } from './world/AutomationSystem';
 import { CurrencySystem } from './world/CurrencySystem';
-import { Era234FieldSystem, type EraPlayerActionTarget, type EraResourceNode } from './world/Era234FieldSystem';
+import { Era234FieldSystem } from './world/Era234FieldSystem';
 import {
   FrontierSystem,
   type FrontierHarvestableNodeHit,
@@ -81,7 +81,7 @@ import {
 } from './world/FrontierSystem';
 import { GoldenTreasureSystem } from './world/GoldenTreasureSystem';
 import { IslandWorld, type ExpansionPadRuntime } from './world/IslandWorld';
-import { JomonWildernessSystem, type PlayerActionTarget } from './world/JomonWildernessSystem';
+import { JomonWildernessSystem } from './world/JomonWildernessSystem';
 import { LevelUpEffectSystem } from './world/LevelUpEffectSystem';
 import type { ProcessorStation } from './world/ProcessorStation';
 import { RareEncounterSystem } from './world/RareEncounterSystem';
@@ -265,6 +265,8 @@ interface GameDebugBridge {
   unlockAllEras: () => void;
   openWarpScreen: () => void;
   openActiveVillagerDialogue: () => boolean;
+  toggleOverview: () => boolean;
+  fastTravelArea: (areaIndex: number) => boolean;
   triggerWallNow: () => void;
   spawnVipNow: () => void;
   triggerDash: () => boolean;
@@ -291,12 +293,6 @@ const VIP_COOLDOWN_MIN_SEC = 120;
 /** VIP再出現クールダウン最大秒数 */
 const VIP_COOLDOWN_MAX_SEC = 180;
 
-const BUILD_MATERIAL_ITEMS = new Set<ItemId>([
-  'lumber',
-  'roof_tile',
-  'brick_steel',
-  'precision_unit',
-]);
 const RAW_SALVAGE_ITEMS = new Set<ItemId>([
   'raw_meat',
   'log',
@@ -308,6 +304,17 @@ const RAW_SALVAGE_ITEMS = new Set<ItemId>([
   'rare_metal',
   'energy_cell',
   'crop',
+]);
+const PROCESSED_SELL_ITEMS = new Set<ItemId>([
+  'cooked_meat',
+  'lumber',
+  'katana',
+  'roof_tile',
+  'raw_silk',
+  'brick_steel',
+  'ai_chip',
+  'smart_ev',
+  'precision_unit',
 ]);
 
 class JapanHistoryAutomationGame {
@@ -383,8 +390,8 @@ class JapanHistoryAutomationGame {
   private frontierGateMaterialCooldown = 0;
   private frontierMissionFocusTimer = 0;
   private stationInteractCooldown = 0;
-  private jomonSellCooldown = 0;
-  private shipmentLoadCooldown = 0;
+  private cropHarvestCooldown = 0;
+  private hubDeliveryCooldown = 0;
   private aiCollectCooldown = 0;
   private aiSpendCooldown = 0;
   private recycleBoxCooldown = 0;
@@ -427,6 +434,21 @@ class JapanHistoryAutomationGame {
     this.wallSystem.isBlockingWorkerAt(x, z);
   private readonly checkFrontierWalkable = (wx: number, wz: number): boolean =>
     this.frontierSystem.isPointWalkable(wx, wz);
+  /** レア珍獣・黄金お宝がロック中エリアへ絶対に沸かないようエリア1（[-4..+4]タイル内）へ安全クランプ */
+  private readonly clampArea1Walkable = (
+    _prevX: number,
+    _prevZ: number,
+    nextX: number,
+    nextZ: number,
+    out: THREE.Vector3
+  ): void => {
+    const limit = 3.65 * TILE_SIZE;
+    out.set(
+      THREE.MathUtils.clamp(nextX, -limit, limit),
+      0,
+      THREE.MathUtils.clamp(nextZ, -limit, limit)
+    );
+  };
 
   constructor() {
     const canvasEl = document.getElementById('game-canvas');
@@ -699,9 +721,9 @@ class JapanHistoryAutomationGame {
         this.phase4Ui.closeAllModals();
         this.joystick.reset();
         this.treasureSystem.forceSpawnNear(
-          this.player.position.x,
-          this.player.position.z,
-          this.world.clampWalkablePosition,
+          THREE.MathUtils.clamp(this.player.position.x, -7.5, 7.5),
+          THREE.MathUtils.clamp(this.player.position.z, -7.5, 7.5),
+          this.clampArea1Walkable,
           this.world.upgradeTentPos
         );
         this.juice.playVipAppear();
@@ -712,9 +734,9 @@ class JapanHistoryAutomationGame {
         this.phase4Ui.closeAllModals();
         this.joystick.reset();
         this.rareEncounter.forceSpawnNear(
-          this.player.position.x,
-          this.player.position.z,
-          this.world.clampWalkablePosition,
+          THREE.MathUtils.clamp(this.player.position.x, -7.5, 7.5),
+          THREE.MathUtils.clamp(this.player.position.z, -7.5, 7.5),
+          this.clampArea1Walkable,
           this.world.upgradeTentPos
         );
         const info = this.rareEncounter.getActiveInfo();
@@ -1013,8 +1035,9 @@ class JapanHistoryAutomationGame {
       this.assetManager
     );
     this.world = new IslandWorld(era, this.palette, this.assetManager);
-    this.frontierSystem = new FrontierSystem(era, this.palette);
+    this.frontierSystem = new FrontierSystem(era, this.palette, this.assetManager);
     this.world.setExtraWalkableCheck(this.checkFrontierWalkable);
+    // 旧エリア1混在システムは3×3単一特化構造へ完全移行したためシーンへマウントしない（AutomationSystem互換参照のみ保持）
     this.jomonSystem = new JomonWildernessSystem(era, this.palette, this.assetManager);
     this.era234System = new Era234FieldSystem(era, this.palette, this.assetManager);
     const towerCoords = this.getCurrencyTowerCoords(era);
@@ -1048,9 +1071,6 @@ class JapanHistoryAutomationGame {
         saved.plotLevels,
         saved.plotRemainingMaterials
       );
-      this.jomonSystem.syncUnlockedPlots(this.world.pads);
-      this.jomonSystem.restoreStationStates(saved.stationStates);
-      this.era234System.restoreStationStates(saved.stationStates);
       if (saved.playerCarriedItems && saved.playerCarriedItems.length > 0) {
         this.player.restoreCargoItems(saved.playerCarriedItems, era.starterCropValue);
       }
@@ -1059,6 +1079,7 @@ class JapanHistoryAutomationGame {
         this.dramaModal.showWallBanner(era);
       }
       this.frontierSystem.restoreSaveState(this.frontierSaveState);
+      this.frontierSystem.restoreProcessorStates(saved.stationStates);
       this.automation.computeBuffs();
     }
 
@@ -1074,8 +1095,6 @@ class JapanHistoryAutomationGame {
       this.vipVisitor.group,
       this.world.rootGroup,
       this.frontierSystem.rootGroup,
-      this.jomonSystem.group,
-      this.era234System.group,
       this.currencySystem.group,
       this.automation.group,
       this.wallSystem.group,
@@ -1131,17 +1150,15 @@ class JapanHistoryAutomationGame {
     return era.id === 'jomon' ? { x: 0.0, z: 2.4 } : { x: 0.0, z: 2.6 };
   }
 
-  /** 動線を邪魔しない脇ポジションへVIPを配置する座標を返す */
-  private getVipSpawnCoords(era: EraConfig): { x: number; z: number } {
-    if (era.id === 'jomon') return { x: -2.6, z: -5.2 };
-    if (era.id === 'edo') return { x: -2.6, z: -7.8 };
-    return { x: -5.2, z: -7.8 };
+  /** 動線や施設・村人・祠を邪魔しないエリア1内の空き広場（[-4..+4]タイル内）へVIPを配置 */
+  private getVipSpawnCoords(_era: EraConfig): { x: number; z: number } {
+    return { x: 3.2, z: -6.8 };
   }
 
-  /** VIP初回出現条件：初回の施設解放または基本強化のいずれかを達成しているか */
+  /** VIP初回出現条件：初回エリア解放または基本強化のいずれかを達成しているか */
   private hasCompletedFirstMilestone(): boolean {
     return (
-      this.world.getTerritoryMetrics().unlockedCount > 0 ||
+      this.frontierSystem.getStateSnapshot(this.player.position).clearedZones > 0 ||
       this.speedLevel > 1 ||
       this.carryLevel > 1 ||
       this.gatherPowerLevel > 1 ||
@@ -1185,8 +1202,6 @@ class JapanHistoryAutomationGame {
       this.vipVisitor.group,
       this.world.rootGroup,
       this.frontierSystem.rootGroup,
-      this.jomonSystem.group,
-      this.era234System.group,
       this.currencySystem.group,
       this.automation.group,
       this.wallSystem.group,
@@ -1221,8 +1236,8 @@ class JapanHistoryAutomationGame {
     this.wallTriggeredInCurrentEra = false;
     this.vipCooldownRemaining = this.rollVipCooldownSec();
     this.stationInteractCooldown = 0;
-    this.jomonSellCooldown = 0;
-    this.shipmentLoadCooldown = 0;
+    this.cropHarvestCooldown = 0;
+    this.hubDeliveryCooldown = 0;
     this.materialInvestCooldown = 0;
     this.frontierGateCurrencyCooldown = 0;
     this.frontierGateMaterialCooldown = 0;
@@ -1259,7 +1274,7 @@ class JapanHistoryAutomationGame {
       this.assetManager
     );
     this.world = new IslandWorld(targetEra, this.palette, this.assetManager);
-    this.frontierSystem = new FrontierSystem(targetEra, this.palette);
+    this.frontierSystem = new FrontierSystem(targetEra, this.palette, this.assetManager);
     this.world.setExtraWalkableCheck(this.checkFrontierWalkable);
     this.frontierSystem.restoreSaveState(this.frontierSaveState);
     this.jomonSystem = new JomonWildernessSystem(targetEra, this.palette, this.assetManager);
@@ -1296,8 +1311,6 @@ class JapanHistoryAutomationGame {
       this.vipVisitor.group,
       this.world.rootGroup,
       this.frontierSystem.rootGroup,
-      this.jomonSystem.group,
-      this.era234System.group,
       this.currencySystem.group,
       this.automation.group,
       this.wallSystem.group,
@@ -1500,7 +1513,10 @@ class JapanHistoryAutomationGame {
 
     const currentEraAreas: AreaMapRowView[] = snap.areas.map((a) => ({
       areaIndex: a.zoneIndex,
+      gridCol: a.gridCol,
+      gridRow: a.gridRow,
       name: a.name,
+      specialtySummary: a.specialtySummary,
       incidentTitle: a.incidentTitle,
       resourceIcon: a.signatureResourceIcon,
       resourceLabel: a.signatureResourceName,
@@ -1780,7 +1796,6 @@ class JapanHistoryAutomationGame {
     const activeFrontierBuff = this.frontierSystem.getStateSnapshot(this.player.position).activeBuff;
     const frontierSpeedMult = activeFrontierBuff?.kind === 'speed' ? 1.35 : 1.0;
     const frontierGatherSwingMult = activeFrontierBuff?.kind === 'gather' ? 1.45 : 1.0;
-    const frontierGatherPowerMult = activeFrontierBuff?.kind === 'gather' ? 1.75 : 1.0;
     const frontierIncomeMult = activeFrontierBuff?.kind === 'income' ? 1.6 : 1.0;
 
     this.addiction.setExternalModifiers({
@@ -1812,43 +1827,50 @@ class JapanHistoryAutomationGame {
       ? { worldX: 0, worldZ: 0, magnitude: 0, active: false }
       : this.joystick.getVector(camAz);
 
-    let actionTarget: PlayerActionTarget | null = null;
-    let era234Target: EraPlayerActionTarget | null = null;
     let frontierNodeTarget: FrontierHarvestableNodeHit | null = null;
     let frontierNodeToolKind: ToolActionKind | null = null;
+    let nearestMatureCropIdx = -1;
+    let nearestMatureCropDistSq = 1.68 * 1.68;
+
     if (!anyModalOpen && !this.player.isFull()) {
-      if (era.id === 'jomon') {
-        actionTarget = this.jomonSystem.findPlayerActionTarget(
-          this.player.position.x,
-          this.player.position.z
+      frontierNodeTarget = this.frontierSystem.findNearestHarvestableNode(
+        this.player.position.x,
+        this.player.position.z,
+        2.35
+      );
+      if (frontierNodeTarget) {
+        frontierNodeToolKind = this.getToolKindForFrontierNode(
+          frontierNodeTarget.kind,
+          frontierNodeTarget.itemId,
+          era
         );
-      } else {
-        era234Target = this.era234System.findPlayerActionTarget(
-          this.player.position.x,
-          this.player.position.z
-        );
-      }
-      if (!actionTarget && !era234Target) {
-        frontierNodeTarget = this.frontierSystem.findNearestHarvestableNode(
-          this.player.position.x,
-          this.player.position.z,
-          2.25
-        );
-        if (frontierNodeTarget) {
-          frontierNodeToolKind = this.getToolKindForFrontierNode(frontierNodeTarget.kind, era);
+      } else if (this.world.crops.length > 0) {
+        // 縄文エリア1：黄金の水田（お米のみ採取）
+        const cx0 = this.player.position.x;
+        const cz0 = this.player.position.z;
+        for (let i = 0; i < this.world.crops.length; i++) {
+          const crop = this.world.crops[i];
+          if (!crop || crop.growth < 1) continue;
+          const dx = crop.worldX - cx0;
+          const dz = crop.worldZ - cz0;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < nearestMatureCropDistSq) {
+            nearestMatureCropDistSq = dSq;
+            nearestMatureCropIdx = i;
+          }
         }
       }
     }
-    if (actionTarget) {
-      this.player.setToolActionTarget(actionTarget.kind, actionTarget.x, actionTarget.z);
-    } else if (era234Target) {
-      this.player.setToolActionTarget(era234Target.kind, era234Target.x, era234Target.z);
-    } else if (frontierNodeTarget && frontierNodeToolKind) {
+
+    if (frontierNodeTarget && frontierNodeToolKind) {
       this.player.setToolActionTarget(
         frontierNodeToolKind,
         frontierNodeTarget.worldX,
         frontierNodeTarget.worldZ
       );
+    } else if (nearestMatureCropIdx >= 0) {
+      const crop = this.world.crops[nearestMatureCropIdx]!;
+      this.player.setToolActionTarget('sickle_harvest', crop.worldX, crop.worldZ);
     } else {
       this.player.clearToolActionTarget();
     }
@@ -1871,13 +1893,9 @@ class JapanHistoryAutomationGame {
     this.sunLight.position.set(px + 18, 30, pz + 14);
     this.sunLight.target.position.set(px, 0, pz);
     const hitKind = this.player.consumeToolHit();
-    const gatherDmg =
-      getGatherPowerDamage(this.gatherPowerLevel) *
-      this.policyBuffs.gatherPowerMult *
-      frontierGatherPowerMult;
-    const combinedRegrowMult = this.world.regrowMult * weatherBuffs.regrowMult;
+    this.world.regrowMult = this.automation.buffs.harvestRegrowMult * weatherBuffs.regrowMult;
 
-    // 2.0 フロンティア高価値採取ノードへのToolActionヒット処理
+    // 2.0 3×3各エリア単一特産ノードへのToolActionヒット処理
     if (hitKind && frontierNodeTarget && frontierNodeToolKind && hitKind === frontierNodeToolKind) {
       this.awardFrontierNodeHarvest(
         frontierNodeTarget,
@@ -1890,67 +1908,92 @@ class JapanHistoryAutomationGame {
       );
     }
 
-    // 2. 収穫・狩猟・伐採・加工・納品/販売ループ（時代1: 縄文2ライン / 時代2〜4: 収穫→納品ハブ）
-    if (era.id === 'jomon') {
-      this.jomonSystem.setRegrowMult(combinedRegrowMult);
-      this.jomonSystem.setProcessSpeedMult(this.automation.buffs.automationSpeedMult);
-
-      // 2a. イノシシ狩猟＆伐採（ToolAction 複数ヒット制・採取パワー反映）
-      if (hitKind && actionTarget && hitKind === actionTarget.kind) {
-        this.awardJomonTargetResult(actionTarget, px, pz, gatherDmg, era, false);
+    // 2.1 エリア1 黄金水田（縄文のお米）の収穫ループ（歩き刈り＋鎌スイング両対応）
+    this.cropHarvestCooldown = Math.max(0, this.cropHarvestCooldown - dt);
+    if (!anyModalOpen && !this.player.isFull() && this.world.crops.length > 0) {
+      const hitCropReady =
+        nearestMatureCropIdx >= 0 &&
+        (hitKind === 'sickle_harvest' ||
+          (nearestMatureCropDistSq <= 1.38 * 1.38 && this.cropHarvestCooldown <= 0));
+      if (hitCropReady) {
+        const crop = this.world.crops[nearestMatureCropIdx];
+        if (crop && crop.growth >= 1) {
+          crop.growth = 0;
+          this.cropHarvestCooldown = 0.085;
+          this.juice.playHarvest();
+          const dropBase = activeFrontierBuff?.kind === 'gather' ? 2 : 1;
+          this.deliverGatherDrops(
+            'crop',
+            dropBase,
+            crop.currencyValue,
+            crop.worldX,
+            crop.worldZ,
+            0.35,
+            era,
+            px,
+            pz,
+            false
+          );
+        }
       }
+    }
 
-      // 2b. 加工ステーション（焚き火調理場・製材場）の投入＆受取
-      this.stationInteractCooldown = Math.max(0, this.stationInteractCooldown - dt);
-      if (this.jomonSystem.campfireStation) {
-        this.handleStationInteraction(this.jomonSystem.campfireStation, px, pz);
+    // 2.2 各加工エリア内の専用 ProcessorStation（焚き火・製材場・刀鍛冶・瓦窯・製糸場・溶鉱炉・半導体・ロボット）
+    this.frontierSystem.setProcessSpeedMult(this.automation.buffs.automationSpeedMult);
+    this.stationInteractCooldown = Math.max(0, this.stationInteractCooldown - dt);
+    if (!anyModalOpen) {
+      const activeProcessors = this.frontierSystem.getActiveProcessors();
+      for (let i = 0; i < activeProcessors.length; i++) {
+        const st = activeProcessors[i];
+        if (st) this.handleStationInteraction(st, px, pz);
       }
-      if (this.jomonSystem.sawmillStation) {
-        this.handleStationInteraction(this.jomonSystem.sawmillStation, px, pz);
-      }
+    }
 
-      // 2c. 交換所での焼き肉販売 → 顧客へ飛翔 → お米タワー積載
-      this.jomonSellCooldown = Math.max(0, this.jomonSellCooldown - dt);
-      const sellDx = px - this.jomonSystem.vendorSpotPos.x;
-      const sellDz = pz - this.jomonSystem.vendorSpotPos.z;
-      if (
-        sellDx * sellDx + sellDz * sellDz <= 1.08 * 1.08 &&
-        this.jomonSellCooldown <= 0 &&
-        this.player.hasCargoItem('cooked_meat')
-      ) {
-        const served = this.jomonSystem.serveOneCookedMeat();
-        if (served) {
-          this.jomonSellCooldown = 0.16;
-          this.player.popCargoByItem('cooked_meat');
+    // 2.3 エリア1 納品ハブ（高床倉庫・寿司屋台・中央取引所・スマートハブ）での換金納品 → 通貨タワー積載
+    this.hubDeliveryCooldown = Math.max(0, this.hubDeliveryCooldown - dt);
+    if (!anyModalOpen && this.hubDeliveryCooldown <= 0 && this.player.getCarryCount() > 0) {
+      const hubPos = this.world.deliveryZonePos;
+      const hubDx = px - hubPos.x;
+      const hubDz = pz - hubPos.z;
+      if (hubDx * hubDx + hubDz * hubDz <= 1.28 * 1.28) {
+        const popped = this.popBestDeliverableItemForHub();
+        if (popped) {
+          this.hubDeliveryCooldown = 0.12;
+          const baseReward = this.computeHubDeliveryReward(popped.itemId, era);
           this.juice.playDeliver();
+          this.world.triggerGranaryBounce();
           this.registerGameplayAction('sell', px, pz, 'sell', 1);
           this.player.getStackTopWorldPosition(this.tempVecA);
+          const targetX = this.world.granaryTargetPos.x;
+          const targetY = this.world.granaryTargetPos.y;
+          const targetZ = this.world.granaryTargetPos.z;
 
           this.currencySystem.spawnFlyingItem({
             kind: 'sheaf',
-            itemId: 'cooked_meat',
+            itemId: popped.itemId,
             startX: this.tempVecA.x,
             startY: this.tempVecA.y + 0.1,
             startZ: this.tempVecA.z,
-            endX: served.customerX,
-            endY: 0.85,
-            endZ: served.customerZ,
-            arcHeight: 0.8,
-            duration: 0.22,
+            endX: targetX,
+            endY: targetY,
+            endZ: targetZ,
+            arcHeight: 0.85,
+            duration: 0.2,
             onComplete: () => {
-              const bales = this.automation.computeDeliveryBales(served.baseCurrencyReward);
+              this.world.triggerGranaryBounce();
+              const bales = this.automation.computeDeliveryBales(baseReward);
               if (bales > 0) {
                 const tp = this.currencySystem.getTowerPosition();
                 this.currencySystem.spawnFlyingItem({
                   kind: 'bale',
-                  startX: served.customerX,
-                  startY: 0.9,
-                  startZ: served.customerZ,
+                  startX: targetX,
+                  startY: targetY + 0.08,
+                  startZ: targetZ,
                   endX: tp.x,
                   endY: this.currencySystem.getTowerTopY(),
                   endZ: tp.z,
                   arcHeight: 1.4,
-                  duration: 0.34,
+                  duration: 0.3,
                   onComplete: () => {
                     this.currencySystem.addTowerBales(bales);
                     this.suppressSave = false;
@@ -1960,179 +2003,6 @@ class JapanHistoryAutomationGame {
               }
             },
           });
-        }
-      }
-    } else {
-      // 時代2〜4: 2ライン経済＋ToolAction採取・2素材合成・販売・大口出荷ループ
-      this.era234System.setRegrowMult(combinedRegrowMult);
-      this.era234System.setProcessSpeedMult(this.automation.buffs.automationSpeedMult);
-
-      // 2a. 採掘・釣り・刈取・レーザー採取（複数ヒット制・採取パワー反映）
-      if (hitKind && era234Target && hitKind === era234Target.kind) {
-        this.awardEra234NodeHit(era234Target.node, hitKind, px, pz, gatherDmg, era, false);
-      }
-
-      // 2b. 加工ステーション（1素材・2素材合成＆受取）
-      this.stationInteractCooldown = Math.max(0, this.stationInteractCooldown - dt);
-      for (let i = 0; i < this.era234System.stations.length; i++) {
-        const st = this.era234System.stations[i];
-        if (st) this.handleStationInteraction(st, px, pz);
-      }
-
-      // 2c. 屋台・中央取引所・自販機ストリートでの販売 → 通貨タワー積載
-      this.jomonSellCooldown = Math.max(0, this.jomonSellCooldown - dt);
-      const vendorPos = this.era234System.vendorSpotPos;
-      if (vendorPos && this.jomonSellCooldown <= 0) {
-        const sellDx = px - vendorPos.x;
-        const sellDz = pz - vendorPos.z;
-        if (sellDx * sellDx + sellDz * sellDz <= 1.18 * 1.18) {
-          const accepted = this.era234System.vendorAcceptedItems;
-          let matchedItem: ItemId | null = null;
-          for (let i = 0; i < accepted.length; i++) {
-            const cand = accepted[i];
-            if (cand && this.player.hasCargoItem(cand)) {
-              matchedItem = cand;
-              break;
-            }
-          }
-          if (matchedItem) {
-            const served = this.era234System.serveVendorItem(matchedItem);
-            if (served) {
-              this.jomonSellCooldown = 0.15;
-              this.player.popCargoByItem(matchedItem);
-              this.juice.playDeliver();
-              this.registerGameplayAction('sell', px, pz, 'sell', 1);
-              this.player.getStackTopWorldPosition(this.tempVecA);
-
-              this.currencySystem.spawnFlyingItem({
-                kind: 'sheaf',
-                itemId: matchedItem,
-                startX: this.tempVecA.x,
-                startY: this.tempVecA.y + 0.1,
-                startZ: this.tempVecA.z,
-                endX: served.targetX,
-                endY: 0.85,
-                endZ: served.targetZ,
-                arcHeight: 0.82,
-                duration: 0.22,
-                onComplete: () => {
-                  const bales = this.automation.computeDeliveryBales(served.baseCurrencyReward);
-                  if (bales > 0) {
-                    const tp = this.currencySystem.getTowerPosition();
-                    this.currencySystem.spawnFlyingItem({
-                      kind: 'bale',
-                      startX: served.targetX,
-                      startY: 0.9,
-                      startZ: served.targetZ,
-                      endX: tp.x,
-                      endY: this.currencySystem.getTowerTopY(),
-                      endZ: tp.z,
-                      arcHeight: 1.4,
-                      duration: 0.34,
-                      onComplete: () => {
-                        this.currencySystem.addTowerBales(bales);
-                        this.suppressSave = false;
-                        this.saveGameState();
-                      },
-                    });
-                  }
-                },
-              });
-            }
-          }
-        }
-      }
-
-      // 2d. 大口出荷ドック（北前船・SL貨車・新幹線ターミナル）への積込＆満タン出発ボーナス
-      this.shipmentLoadCooldown = Math.max(0, this.shipmentLoadCooldown - dt);
-      const dockPos = this.era234System.shipmentDockPos;
-      const shipItem = this.era234System.shipmentItemId;
-      if (
-        dockPos &&
-        shipItem &&
-        this.shipmentLoadCooldown <= 0 &&
-        this.era234System.canLoadShipment() &&
-        this.player.hasCargoItem(shipItem)
-      ) {
-        const dDx = px - dockPos.x;
-        const dDz = pz - dockPos.z;
-        if (dDx * dDx + dDz * dDz <= 1.35 * 1.35) {
-          const loaded = this.era234System.loadShipmentItem();
-          if (loaded) {
-            this.shipmentLoadCooldown = 0.15;
-            this.player.popCargoByItem(shipItem);
-            this.juice.playDeliver();
-            this.registerGameplayAction('sell', px, pz, 'sell', loaded.departedNow ? 2 : 1);
-            this.player.getStackTopWorldPosition(this.tempVecA);
-            const eraIdAtLoad = era.id;
-
-            this.currencySystem.spawnFlyingItem({
-              kind: 'sheaf',
-              itemId: shipItem,
-              startX: this.tempVecA.x,
-              startY: this.tempVecA.y + 0.12,
-              startZ: this.tempVecA.z,
-              endX: loaded.vehicleX,
-              endY: 0.9,
-              endZ: loaded.vehicleZ,
-              arcHeight: 1.05,
-              duration: 0.24,
-              onComplete: () => {
-                const tp = this.currencySystem.getTowerPosition();
-                const immBales = this.automation.computeDeliveryBales(loaded.baseImmediateReward);
-                if (immBales > 0) {
-                  this.currencySystem.spawnFlyingItem({
-                    kind: 'bale',
-                    startX: loaded.vehicleX,
-                    startY: 0.95,
-                    startZ: loaded.vehicleZ,
-                    endX: tp.x,
-                    endY: this.currencySystem.getTowerTopY(),
-                    endZ: tp.z,
-                    arcHeight: 1.45,
-                    duration: 0.34,
-                    onComplete: () => {
-                      this.currencySystem.addTowerBales(immBales);
-                      this.suppressSave = false;
-                      this.saveGameState();
-                    },
-                  });
-                }
-
-                if (loaded.departedNow) {
-                  this.juice.playShipmentDepart();
-                  this.isoCamera.triggerShake(0.18, 0.28);
-                  const toast =
-                    eraIdAtLoad === 'edo'
-                      ? '⛵ 北前船が満タンで出航！大口ボーナス獲得！'
-                      : eraIdAtLoad === 'meiji'
-                        ? '🚂 蒸気機関車が汽笛を鳴らして発車！輸出ボーナス獲得！'
-                        : '🚅 新幹線が高速出荷！ビッグボーナス獲得！';
-                  this.hud.showTriviaToast(toast);
-
-                  const bonusBales = this.automation.computeDeliveryBales(loaded.departureBonusReward);
-                  if (bonusBales > 0) {
-                    this.currencySystem.spawnFlyingItem({
-                      kind: 'bale',
-                      startX: loaded.vehicleX,
-                      startY: 1.15,
-                      startZ: loaded.vehicleZ,
-                      endX: tp.x,
-                      endY: this.currencySystem.getTowerTopY() + 0.2,
-                      endZ: tp.z,
-                      arcHeight: 2.0,
-                      duration: 0.42,
-                      onComplete: () => {
-                        this.currencySystem.addTowerBales(bonusBales);
-                        this.suppressSave = false;
-                        this.saveGameState();
-                      },
-                    });
-                  }
-                }
-              },
-            });
-          }
         }
       }
     }
@@ -2295,7 +2165,7 @@ class JapanHistoryAutomationGame {
         if (gDx * gDx + gDz * gDz <= 3.2 * 3.2) {
           const gateZone = activeGatePos.zone;
           const gateZoneId = gateZone.id;
-          const gateTargetZ = activeGatePos.z - 0.65;
+          const gateTargetZ = activeGatePos.z;
           const needsVillagerTalk =
             gateZone.mission.requireTalkToVillager &&
             !this.frontierSystem.hasTalkedToVillager(gateZoneId);
@@ -2419,9 +2289,9 @@ class JapanHistoryAutomationGame {
       }
     }
 
-    // 6. 歴史の壁判定＆VIP・フィーバー＆自動化システム＆令和 AI自動経営モード
-    const { unlockedCount } = this.world.getTerritoryMetrics();
-    const eraProgressRatio = era.plots.length > 0 ? unlockedCount / era.plots.length : 1;
+    // 6. 歴史の壁判定＆VIP・フィーバー＆自動化システム＆令和 AI自動経営モード（3×3の9エリア進捗基準）
+    const frontierClearedCount = this.frontierSystem.getStateSnapshot(this.player.position).clearedZones;
+    const eraProgressRatio = frontierClearedCount / FRONTIER_AREA_COUNT;
     if (
       !this.wallTriggeredInCurrentEra &&
       this.currentEraIndex < ALL_ERAS.length - 1 &&
@@ -2481,12 +2351,10 @@ class JapanHistoryAutomationGame {
       }
     }
 
-    // 7. ワールド・フロンティア・縄文・時代2〜4・ボトルネック・通貨・お宝・リサイクル箱・祝福演出・カメラ・HUD 更新
+    // 7. ワールド・フロンティア・ボトルネック・通貨・お宝・リサイクル箱・祝福演出・カメラ・HUD 更新
     this.world.setRecycleHighlight(this.player.isFull());
     this.world.update(dt, this.elapsedSec, this.player.position);
     this.frontierSystem.update(anyModalOpen ? 0 : dt, this.elapsedSec, this.player.position);
-    this.jomonSystem.update(dt, this.elapsedSec);
-    this.era234System.update(dt, this.elapsedSec);
     this.wallSystem.update(dt, this.elapsedSec);
     this.currencySystem.update(dt, this.player.position, this.elapsedSec);
     this.recycleBoxCooldown = Math.max(0, this.recycleBoxCooldown - dt);
@@ -2541,7 +2409,7 @@ class JapanHistoryAutomationGame {
         this.elapsedSec,
         px,
         pz,
-        this.world.clampWalkablePosition,
+        this.clampArea1Walkable,
         this.world.upgradeTentPos
       );
       if (treasureRes.collected) {
@@ -2553,7 +2421,7 @@ class JapanHistoryAutomationGame {
         this.elapsedSec,
         px,
         pz,
-        this.world.clampWalkablePosition,
+        this.clampArea1Walkable,
         this.world.upgradeTentPos,
         magnetRadius
       );
@@ -2640,8 +2508,8 @@ class JapanHistoryAutomationGame {
       maxCarry: this.player.getMaxCapacity(),
       carrySalvageEstimate: this.player.getCarryCount() > 0 ? this.computeCarriedSalvageTotal(era) : 0,
       carryIconOverride,
-      unlockedCount,
-      totalPlots: era.plots.length,
+      unlockedCount: frontierClearedCount,
+      totalPlots: FRONTIER_AREA_COUNT,
       questMessage: this.computeQuestMessage(),
       affordableUpgrades: affordable,
       managerBadges: this.managerBadgesScratch,
@@ -2649,7 +2517,7 @@ class JapanHistoryAutomationGame {
       aiEnabled: this.aiAutoEnabled,
       nextEraName: nextEra ? nextEra.name : null,
       evolveDecisionTitle: nextEra ? era.wallEvent.decisionTitle : null,
-      microMission: this.addiction.getMicroMissionSnapshot(era, unlockedCount),
+      microMission: this.addiction.getMicroMissionSnapshot(era, frontierClearedCount),
       comboRush: this.addiction.getComboRushSnapshot(),
       dashState: this.player.getDashHudState(),
       weather: this.weatherSystem.getHudSnapshot(),
@@ -2668,7 +2536,7 @@ class JapanHistoryAutomationGame {
     const inFlight = this.stationInFlightInput.get(station.config.id) ?? 0;
 
     if (
-      inDx * inDx + inDz * inDz <= 1.05 * 1.05 &&
+      inDx * inDx + inDz * inDz <= 1.22 * 1.22 &&
       station.canAcceptInput() &&
       station.getInputCount() + inFlight < station.config.maxInputStack
     ) {
@@ -2758,75 +2626,65 @@ class JapanHistoryAutomationGame {
     const outPos = station.config.outputZonePos;
     const outDx = px - outPos.x;
     const outDz = pz - outPos.z;
-    if (outDx * outDx + outDz * outDz <= 0.95 * 0.95 && station.hasOutput()) {
+    if (outDx * outDx + outDz * outDz <= 1.15 * 1.15 && station.hasOutput() && !this.player.isFull()) {
       const outItem = station.config.outputItem;
-      const isBuildMat = BUILD_MATERIAL_ITEMS.has(outItem);
-      const surplusBuildMat =
-        isBuildMat && this.player.countCargoByItem(outItem) >= this.getRemainingVisibleMaterialDemand(outItem);
+      if (station.popOutput()) {
+        this.stationInteractCooldown = 0.06;
+        this.juice.playHarvest();
+        this.registerGameplayAction('process_out', px, pz, 'process', 1);
+        station.getTopOutputWorldPos(this.tempVecB);
+        this.player.pushCargo(4, outItem);
+        this.player.getStackTopWorldPosition(this.tempVecA);
 
-      if (surplusBuildMat) {
-        if (station.popOutput()) {
-          this.stationInteractCooldown = 0.14;
-          const era = this.getCurrentEra();
-          const salvage = this.computeSalvageValueForItem(outItem, era);
-          this.currency += salvage;
-          this.juice.playCurrencyCollect();
-          this.addiction.recordMissionProgress(
-            'earn',
-            salvage,
-            era,
-            this.world.getTerritoryMetrics().unlockedCount
-          );
-          station.getTopOutputWorldPos(this.tempVecB);
-          this.currencySystem.spawnFlyingItem({
-            kind: 'bale',
-            startX: this.tempVecB.x,
-            startY: this.tempVecB.y + 0.1,
-            startZ: this.tempVecB.z,
-            endX: px,
-            endY: 0.72,
-            endZ: pz,
-            trackPlayer: true,
-            targetOffsetY: 0.68,
-            arcHeight: 0.9,
-            duration: 0.19,
-          });
-          this.levelUpFx.spawnPopText(
-            outPos.x,
-            outPos.z,
-            `♻️ 余剰換金 +${salvage.toLocaleString('ja-JP')}${era.currencyUnit}`,
-            '#80ffbf',
-            { followPlayer: false, scaleMult: 0.85 }
-          );
-          this.suppressSave = false;
-          this.saveGameState();
-        }
-      } else if (!this.player.isFull()) {
-        if (station.popOutput()) {
-          this.stationInteractCooldown = 0.06;
-          this.juice.playHarvest();
-          this.registerGameplayAction('process_out', px, pz, 'process', 1);
-          station.getTopOutputWorldPos(this.tempVecB);
-          this.player.pushCargo(4, outItem);
-          this.player.getStackTopWorldPosition(this.tempVecA);
+        this.currencySystem.spawnFlyingItem({
+          kind: 'sheaf',
+          itemId: outItem,
+          startX: this.tempVecB.x,
+          startY: this.tempVecB.y,
+          startZ: this.tempVecB.z,
+          endX: this.tempVecA.x,
+          endY: this.tempVecA.y,
+          endZ: this.tempVecA.z,
+          trackPlayer: true,
+          targetOffsetY: 0.65 + this.player.getCarryCount() * 0.14,
+          arcHeight: 0.85,
+          duration: 0.19,
+        });
+      }
+    }
+  }
 
-          this.currencySystem.spawnFlyingItem({
-            kind: 'sheaf',
-            itemId: outItem,
-            startX: this.tempVecB.x,
-            startY: this.tempVecB.y,
-            startZ: this.tempVecB.z,
-            endX: this.tempVecA.x,
-            endY: this.tempVecA.y,
-            endZ: this.tempVecA.z,
-            trackPlayer: true,
-            targetOffsetY: 0.65 + this.player.getCarryCount() * 0.14,
-            arcHeight: 0.85,
-            duration: 0.19,
-          });
+  /** エリア1納品ハブで換金する1アイテムを選出（関所ミッションに不要なアイテムを優先し、残っていれば任意アイテムも売却可能） */
+  private popBestDeliverableItemForHub(): { itemId: ItemId; value: number } | null {
+    const activeGate = this.frontierSystem.getStateSnapshot(this.player.position).activeGate;
+    const carried = this.player.getCarriedItemsSnapshot();
+    if (carried.length === 0) return null;
+
+    if (activeGate) {
+      for (let i = carried.length - 1; i >= 0; i--) {
+        const itemId = carried[i];
+        if (!itemId) continue;
+        if ((activeGate.remainingMaterials[itemId] ?? 0) <= 0) {
+          return this.player.popCargoByItem(itemId);
         }
       }
     }
+    return this.player.popCargoEntry();
+  }
+
+  /** エリア1納品ハブでの換金基本報酬（エリア1基本資源・加工品・特産品を時代スケールで適正評価） */
+  private computeHubDeliveryReward(itemId: ItemId, era: EraConfig): number {
+    if (PROCESSED_SELL_ITEMS.has(itemId)) {
+      return Math.max(4, Math.round(era.starterCropValue * 5));
+    }
+    if (itemId === 'crop' || itemId === 'fish' || itemId === 'cocoon' || itemId === 'energy_cell') {
+      return Math.max(2, Math.round(era.starterCropValue * 2));
+    }
+    if (RAW_SALVAGE_ITEMS.has(itemId)) {
+      return Math.max(2, Math.round(era.starterCropValue * 2.5));
+    }
+    // 縄文土器・黒曜石・翡翠・宇治茶・浮世絵・歯車・ガス灯・太陽結晶・量子コアなどの特産品
+    return Math.max(4, Math.round(era.starterCropValue * 4));
   }
 
   /** パッドへ通貨投入を反映 */
@@ -2973,29 +2831,51 @@ class JapanHistoryAutomationGame {
     const px = this.player.position.x;
     const pz = this.player.position.z;
     const radiusMult = this.policyBuffs.dashRadiusMult;
-    const gatherDmg = getGatherPowerDamage(this.gatherPowerLevel) * this.policyBuffs.gatherPowerMult;
 
     this.registerGameplayAction('dash', px, pz);
 
-    // 1. 周囲の採取対象へ一斉衝撃波ヒット（最大3体）
+    // 1. 周囲の採取対象へ一斉衝撃波ヒット（エリア1水田＋フロンティア単一特産ノード）
     const aoeRadius = 2.8 * radiusMult;
-    if (era.id === 'jomon') {
-      const targets = this.jomonSystem.collectDashTargetsInRadius(px, pz, aoeRadius, 3);
-      for (let i = 0; i < targets.length; i++) {
-        const t = targets[i];
-        if (t) this.awardJomonTargetResult(t, px, pz, gatherDmg, era, true);
+    const aoeRadiusSq = aoeRadius * aoeRadius;
+    const isGatherBuff =
+      this.frontierSystem.getStateSnapshot(this.player.position).activeBuff?.kind === 'gather';
+
+    if (this.world.crops.length > 0) {
+      let harvestedCrops = 0;
+      for (let i = 0; i < this.world.crops.length && harvestedCrops < 5; i++) {
+        const crop = this.world.crops[i];
+        if (!crop || crop.growth < 1) continue;
+        const dx = crop.worldX - px;
+        const dz = crop.worldZ - pz;
+        if (dx * dx + dz * dz <= aoeRadiusSq) {
+          crop.growth = 0;
+          harvestedCrops += 1;
+          this.deliverGatherDrops(
+            'crop',
+            isGatherBuff ? 2 : 1,
+            crop.currencyValue,
+            crop.worldX,
+            crop.worldZ,
+            0.35,
+            era,
+            px,
+            pz,
+            true
+          );
+        }
       }
-    } else {
-      const nodes = this.era234System.collectDashNodesInRadius(px, pz, aoeRadius, 3);
-      for (let i = 0; i < nodes.length; i++) {
-        const n = nodes[i];
-        if (n) this.awardEra234NodeHit(n, n.toolKind, px, pz, gatherDmg, era, true);
+      if (harvestedCrops > 0) {
+        this.juice.playHarvest();
       }
     }
+
     const dashFrontierNode = this.frontierSystem.findNearestHarvestableNode(px, pz, aoeRadius);
     if (dashFrontierNode) {
-      const fTool = this.getToolKindForFrontierNode(dashFrontierNode.kind, era);
-      const isGatherBuff = this.frontierSystem.getStateSnapshot(this.player.position).activeBuff?.kind === 'gather';
+      const fTool = this.getToolKindForFrontierNode(
+        dashFrontierNode.kind,
+        dashFrontierNode.itemId,
+        era
+      );
       this.awardFrontierNodeHarvest(dashFrontierNode, fTool, px, pz, era, true, isGatherBuff);
     }
 
@@ -3056,93 +2936,6 @@ class JapanHistoryAutomationGame {
     }
 
     return true;
-  }
-
-  private awardJomonTargetResult(
-    actionTarget: PlayerActionTarget,
-    px: number,
-    pz: number,
-    gatherDmg: number,
-    era: EraConfig,
-    isDashAoE: boolean
-  ): void {
-    if (actionTarget.kind === 'axe_chop') {
-      const res = this.jomonSystem.damageTree(actionTarget.tree, px, pz, gatherDmg);
-      if (res.hit) {
-        this.juice.playAxeChopHit();
-      }
-      if (res.felled) {
-        this.juice.playTreeFall();
-        this.isoCamera.triggerShake(0.08, 0.12);
-        this.deliverGatherDrops('log', res.dropCount, 1, res.x, res.z, 0.45, era, px, pz, isDashAoE);
-      }
-    } else {
-      const res = this.jomonSystem.damageBoar(actionTarget.boar, px, pz, gatherDmg);
-      if (res.hit) {
-        this.juice.playSpearHit();
-      }
-      if (res.defeated) {
-        this.juice.playBoarDefeat();
-        this.isoCamera.triggerShake(0.09, 0.12);
-        this.deliverGatherDrops(
-          'raw_meat',
-          res.dropCount,
-          res.value,
-          res.x,
-          res.z,
-          0.35,
-          era,
-          px,
-          pz,
-          isDashAoE
-        );
-      }
-    }
-  }
-
-  private awardEra234NodeHit(
-    node: EraResourceNode,
-    hitKind: ToolActionKind,
-    px: number,
-    pz: number,
-    gatherDmg: number,
-    era: EraConfig,
-    isDashAoE: boolean
-  ): void {
-    const res = this.era234System.damageNode(node, px, pz, gatherDmg);
-    if (res.hit) {
-      if (hitKind === 'pickaxe_mine') {
-        this.juice.playPickaxeHit();
-      } else if (hitKind === 'laser_beam') {
-        this.juice.playLaserZap();
-      } else {
-        this.juice.playHarvest();
-      }
-    }
-    if (res.harvested) {
-      if (hitKind === 'pickaxe_mine') {
-        this.juice.playRockBreak();
-        this.isoCamera.triggerShake(0.08, 0.11);
-      } else if (hitKind === 'fishing_rod') {
-        this.juice.playFishCatch();
-      } else if (hitKind === 'laser_beam') {
-        this.juice.playCurrencyCollect();
-      } else {
-        this.juice.playHarvest();
-      }
-      this.deliverGatherDrops(
-        res.itemId,
-        res.dropCount,
-        res.value,
-        res.x,
-        res.z,
-        0.42,
-        era,
-        px,
-        pz,
-        isDashAoE
-      );
-    }
   }
 
   private deliverGatherDrops(
@@ -3367,19 +3160,6 @@ class JapanHistoryAutomationGame {
   // -------------------------------------------------------------------------
   // 画面外方向ガイドインジケーター構築（ゼロGC）
   // -------------------------------------------------------------------------
-  private isPadAffordable(_era: EraConfig, pad: ExpansionPadRuntime): boolean {
-    if (this.currency < pad.remainingCost) return false;
-    for (let m = 0; m < pad.requiredMaterials.length; m++) {
-      const req = pad.requiredMaterials[m];
-      if (!req) continue;
-      const rem = pad.remainingMaterials[req.itemId] ?? 0;
-      if (rem > 0 && this.player.countCargoByItem(req.itemId) < rem) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   private setGuideSlot(
     slotIndex: 0 | 1,
     id: string,
@@ -3399,7 +3179,7 @@ class JapanHistoryAutomationGame {
     return t;
   }
 
-  private updateOffscreenGuides(era: EraConfig, px: number, pz: number): void {
+  private updateOffscreenGuides(era: EraConfig, _px: number, _pz: number): void {
     this.guideTargetsScratch.length = 0;
 
     // RPG 9エリア冒険モードの最優先ガイド：
@@ -3507,60 +3287,13 @@ class JapanHistoryAutomationGame {
       }
     }
 
+    // 全9エリアクリア後などのフォールバックガイド（レア珍獣 → 黄金お宝 → アクティブ加工機 → 通貨タワー → エリア1納品所）
     const treasurePos = this.treasureSystem.getActivePosition();
-    let nearestVisiblePad: ExpansionPadRuntime | null = null;
-    let nearestVisibleDistSq = Infinity;
-    let nearestAffordablePad: ExpansionPadRuntime | null = null;
-    let nearestAffordableDistSq = Infinity;
-    let nearestLumberPad: ExpansionPadRuntime | null = null;
-    let nearestLumberDistSq = Infinity;
-    let nearestBuildMatPad: ExpansionPadRuntime | null = null;
-    let nearestBuildMatDistSq = Infinity;
-    const buildMatId = this.era234System.getBuildMaterialItemId();
-
-    for (let i = 0; i < this.world.pads.length; i++) {
-      const pad = this.world.pads[i];
-      if (!pad || !pad.visible || pad.unlocked) continue;
-      const dx = pad.worldX - px;
-      const dz = pad.worldZ - pz;
-      const distSq = dx * dx + dz * dz;
-
-      if (distSq < nearestVisibleDistSq) {
-        nearestVisibleDistSq = distSq;
-        nearestVisiblePad = pad;
-      }
-      if (this.isPadAffordable(era, pad) && distSq < nearestAffordableDistSq) {
-        nearestAffordableDistSq = distSq;
-        nearestAffordablePad = pad;
-      }
-      if ((pad.remainingMaterials.lumber ?? 0) > 0 && distSq < nearestLumberDistSq) {
-        nearestLumberDistSq = distSq;
-        nearestLumberPad = pad;
-      }
-      if (buildMatId && (pad.remainingMaterials[buildMatId] ?? 0) > 0 && distSq < nearestBuildMatDistSq) {
-        nearestBuildMatDistSq = distSq;
-        nearestBuildMatPad = pad;
-      }
-    }
-
-    let primary: GuideTarget | null = null;
-    const isJomon = era.id === 'jomon';
-    const campfire = this.jomonSystem.campfireStation;
-    const sawmill = this.jomonSystem.sawmillStation;
     const rareInfo = this.rareEncounter.getActiveInfo();
-    const activeFrontierGate = this.frontierSystem.getActiveGateWorldPos();
+    const activeProcessors = this.frontierSystem.getActiveProcessors();
+    let primary: GuideTarget | null = null;
 
-    if (activeFrontierGate && this.frontierMissionFocusTimer > 0) {
-      primary = this.setGuideSlot(
-        0,
-        `guide_frontier:${activeFrontierGate.zone.id}`,
-        activeFrontierGate.x,
-        activeFrontierGate.z,
-        '⚔️',
-        activeFrontierGate.zone.name,
-        '#ffcf5c'
-      );
-    } else if (rareInfo) {
+    if (rareInfo) {
       primary = this.setGuideSlot(
         0,
         'guide_rare',
@@ -3580,58 +3313,48 @@ class JapanHistoryAutomationGame {
         '黄金お宝',
         '#ffd43b'
       );
-    } else if (isJomon) {
-      if (this.player.hasCargoItem('cooked_meat')) {
+    } else {
+      for (let i = 0; i < activeProcessors.length; i++) {
+        const st = activeProcessors[i];
+        if (!st) continue;
+        if (this.player.hasCargoItem(st.config.inputItem) && st.canAcceptInput()) {
+          primary = this.setGuideSlot(
+            0,
+            `guide_proc_in:${st.config.id}`,
+            st.config.inputZonePos.x,
+            st.config.inputZonePos.z,
+            ITEM_DEFS[st.config.inputItem].icon,
+            st.config.name,
+            '#4fc3f7'
+          );
+          break;
+        }
+        if (st.hasOutput() && !this.player.isFull()) {
+          primary = this.setGuideSlot(
+            0,
+            `guide_proc_out:${st.config.id}`,
+            st.config.outputZonePos.x,
+            st.config.outputZonePos.z,
+            ITEM_DEFS[st.config.outputItem].icon,
+            `${ITEM_DEFS[st.config.outputItem].name}受取`,
+            '#69f08c'
+          );
+          break;
+        }
+      }
+
+      if (!primary && this.player.getCarryCount() > 0) {
+        const hub = this.world.deliveryZonePos;
         primary = this.setGuideSlot(
           0,
-          'guide_vendor',
-          this.jomonSystem.vendorSpotPos.x,
-          this.jomonSystem.vendorSpotPos.z,
-          '🍖',
-          '交換所',
-          '#ff9f43'
+          'guide_hub',
+          hub.x,
+          hub.z,
+          era.currencyIcon,
+          era.deliveryHubLabel,
+          '#ffcf5c'
         );
-      } else if (this.player.hasCargoItem('raw_meat') && campfire?.canAcceptInput()) {
-        primary = this.setGuideSlot(
-          0,
-          'guide_campfire_in',
-          campfire.config.inputZonePos.x,
-          campfire.config.inputZonePos.z,
-          '🔥',
-          '焚き火',
-          '#ff6b4a'
-        );
-      } else if (this.player.hasCargoItem('log') && sawmill?.canAcceptInput()) {
-        primary = this.setGuideSlot(
-          0,
-          'guide_sawmill_in',
-          sawmill.config.inputZonePos.x,
-          sawmill.config.inputZonePos.z,
-          '🪵',
-          '製材台',
-          '#d9a862'
-        );
-      } else if (this.player.hasCargoItem('lumber') && nearestLumberPad) {
-        primary = this.setGuideSlot(
-          0,
-          `pad:${nearestLumberPad.config.id}`,
-          nearestLumberPad.worldX,
-          nearestLumberPad.worldZ,
-          '🏗️',
-          nearestLumberPad.config.name,
-          '#ffd15c'
-        );
-      } else if (this.player.isFull()) {
-        primary = this.setGuideSlot(
-          0,
-          'guide_recycle',
-          this.world.recycleBoxPos.x,
-          this.world.recycleBoxPos.z,
-          '♻️',
-          'リサイクル箱',
-          '#52f09a'
-        );
-      } else if (this.currencySystem.getTowerCount() > 0 && this.player.getCarryCount() === 0) {
+      } else if (!primary && this.currencySystem.getTowerCount() > 0) {
         const tp = this.currencySystem.getTowerPosition();
         primary = this.setGuideSlot(
           0,
@@ -3642,256 +3365,11 @@ class JapanHistoryAutomationGame {
           '通貨回収',
           '#ffd15c'
         );
-      } else if (nearestAffordablePad) {
-        primary = this.setGuideSlot(
-          0,
-          `pad:${nearestAffordablePad.config.id}`,
-          nearestAffordablePad.worldX,
-          nearestAffordablePad.worldZ,
-          '🔓',
-          nearestAffordablePad.config.name,
-          '#6ee787'
-        );
-      } else if (campfire?.hasOutput()) {
-        primary = this.setGuideSlot(
-          0,
-          'guide_campfire_out',
-          campfire.config.outputZonePos.x,
-          campfire.config.outputZonePos.z,
-          '🍖',
-          '焚き火受取',
-          '#ff9f43'
-        );
-      } else if (sawmill?.hasOutput()) {
-        primary = this.setGuideSlot(
-          0,
-          'guide_sawmill_out',
-          sawmill.config.outputZonePos.x,
-          sawmill.config.outputZonePos.z,
-          '🧱',
-          '木材受取',
-          '#e0b060'
-        );
-      } else if (nearestLumberPad) {
-        const fc = this.jomonSystem.getForestZoneCenter();
-        primary = this.setGuideSlot(0, 'guide_forest', fc.x, fc.z, '🌲', '伐採の森', '#6ab04c');
-      } else {
-        const hc = this.jomonSystem.getHuntingZoneCenter();
-        primary = this.setGuideSlot(0, 'guide_hunting', hc.x, hc.z, '🐗', '狩猟草原', '#ff7b47');
-      }
-    } else {
-      // 時代2〜4（江戸・明治・令和）：2ライン＋大口出荷オフスクリーンガイド
-      const shipItem = this.era234System.shipmentItemId;
-      const dockPos = this.era234System.shipmentDockPos;
-      const vendorPos = this.era234System.vendorSpotPos;
-
-      if (buildMatId && this.player.hasCargoItem(buildMatId) && nearestBuildMatPad) {
-        primary = this.setGuideSlot(
-          0,
-          `pad:${nearestBuildMatPad.config.id}`,
-          nearestBuildMatPad.worldX,
-          nearestBuildMatPad.worldZ,
-          '🏗️',
-          nearestBuildMatPad.config.name,
-          '#ffd15c'
-        );
-      } else if (
-        shipItem &&
-        dockPos &&
-        this.era234System.canLoadShipment() &&
-        this.player.hasCargoItem(shipItem)
-      ) {
-        const shipIcon = era.id === 'edo' ? '⛵' : era.id === 'meiji' ? '🚂' : '🚅';
-        const shipLabel = era.id === 'edo' ? '北前船積込' : era.id === 'meiji' ? 'SL貨車積込' : '新幹線出荷';
-        primary = this.setGuideSlot(0, 'guide_shipment', dockPos.x, dockPos.z, shipIcon, shipLabel, '#5ce1ff');
-      } else if (
-        era.id === 'reiwa' &&
-        this.player.hasCargoItem('ai_chip') &&
-        this.era234System.getStationById('reiwa_robot_line')?.canAcceptInput()
-      ) {
-        const robotSt = this.era234System.getStationById('reiwa_robot_line')!;
-        primary = this.setGuideSlot(
-          0,
-          'guide_robot_in',
-          robotSt.config.inputZonePos.x,
-          robotSt.config.inputZonePos.z,
-          '🤖',
-          'ロボ組立',
-          '#5ce1ff'
-        );
-      } else if (vendorPos) {
-        // 販売可能アイテムを所持していれば屋台・取引所・自販機へ誘導
-        const accepted = this.era234System.vendorAcceptedItems;
-        for (let i = 0; i < accepted.length; i++) {
-          const item = accepted[i];
-          if (item && this.player.hasCargoItem(item)) {
-            const vIcon = era.id === 'edo' ? '🍣' : era.id === 'meiji' ? '🏛️' : '🥤';
-            const vLabel = era.id === 'edo' ? '寿司屋台' : era.id === 'meiji' ? '中央取引所' : '自販機通り';
-            primary = this.setGuideSlot(0, 'guide_vendor', vendorPos.x, vendorPos.z, vIcon, vLabel, '#ff9f43');
-            break;
-          }
-        }
-      }
-
-      // 所持中の原材料に対応する加工ステーション入力ゾーンへ誘導
-      if (!primary) {
-        const stations = this.era234System.stations;
-        for (let i = 0; i < stations.length; i++) {
-          const st = stations[i];
-          if (!st) continue;
-          if (this.player.hasCargoItem(st.config.inputItem) && st.canAcceptInput()) {
-            primary = this.setGuideSlot(
-              0,
-              `guide_st_in:${st.config.id}`,
-              st.config.inputZonePos.x,
-              st.config.inputZonePos.z,
-              ITEM_DEFS[st.config.inputItem].icon,
-              st.config.name,
-              '#4fc3f7'
-            );
-            break;
-          }
-          if (
-            st.hasSecondaryInput() &&
-            st.config.secondaryInputItem &&
-            st.config.secondaryInputZonePos &&
-            this.player.hasCargoItem(st.config.secondaryInputItem) &&
-            st.canAcceptSecondaryInput()
-          ) {
-            primary = this.setGuideSlot(
-              0,
-              `guide_st_sec:${st.config.id}`,
-              st.config.secondaryInputZonePos.x,
-              st.config.secondaryInputZonePos.z,
-              ITEM_DEFS[st.config.secondaryInputItem].icon,
-              st.config.name,
-              '#ffab40'
-            );
-            break;
-          }
-        }
-      }
-
-      if (!primary && this.currencySystem.getTowerCount() > 0 && this.player.getCarryCount() === 0) {
-        const tp = this.currencySystem.getTowerPosition();
-        primary = this.setGuideSlot(0, 'guide_currency', tp.x, tp.z, era.currencyIcon, '通貨回収', '#ffd15c');
-      } else if (!primary && nearestAffordablePad) {
-        primary = this.setGuideSlot(
-          0,
-          `pad:${nearestAffordablePad.config.id}`,
-          nearestAffordablePad.worldX,
-          nearestAffordablePad.worldZ,
-          '🔓',
-          nearestAffordablePad.config.name,
-          '#6ee787'
-        );
-      } else if (!primary) {
-        // 加工済み完成品が溜まっていれば受取ゾーンへ誘導
-        const stations = this.era234System.stations;
-        for (let i = 0; i < stations.length; i++) {
-          const st = stations[i];
-          if (st && st.hasOutput()) {
-            primary = this.setGuideSlot(
-              0,
-              `guide_st_out:${st.config.id}`,
-              st.config.outputZonePos.x,
-              st.config.outputZonePos.z,
-              ITEM_DEFS[st.config.outputItem].icon,
-              `${ITEM_DEFS[st.config.outputItem].name}受取`,
-              '#69f08c'
-            );
-            break;
-          }
-        }
-      }
-
-      if (!primary) {
-        if (this.player.isFull()) {
-          primary = this.setGuideSlot(
-            0,
-            'guide_recycle',
-            this.world.recycleBoxPos.x,
-            this.world.recycleBoxPos.z,
-            '♻️',
-            'リサイクル箱',
-            '#52f09a'
-          );
-        } else {
-          const zones = this.era234System.getZoneCenters();
-          if (nearestBuildMatPad && this.currency >= nearestBuildMatPad.remainingCost) {
-            primary = this.setGuideSlot(
-              0,
-              'guide_build_gather',
-              zones.buildGather.x,
-              zones.buildGather.z,
-              zones.buildGather.icon,
-              zones.buildGather.label,
-              '#6ee787'
-            );
-          } else {
-            primary = this.setGuideSlot(
-              0,
-              'guide_primary_gather',
-              zones.primaryGather.x,
-              zones.primaryGather.z,
-              zones.primaryGather.icon,
-              zones.primaryGather.label,
-              '#7dd3fc'
-            );
-          }
-        }
       }
     }
 
     if (primary) {
       this.guideTargetsScratch.push(primary);
-    }
-
-    const secondaryPad = nearestAffordablePad ?? nearestVisiblePad;
-    if (!secondaryPad && activeFrontierGate && !this.player.isFull()) {
-      // 拠点の全拡張パッドを解放済みなら北の未解放関所を主ターゲットに誘導
-      if (!primary || (primary.id !== 'guide_rare' && primary.id !== 'guide_treasure' && primary.id !== 'guide_currency')) {
-        primary = this.setGuideSlot(
-          0,
-          `guide_frontier:${activeFrontierGate.zone.id}`,
-          activeFrontierGate.x,
-          activeFrontierGate.z,
-          '⚔️',
-          activeFrontierGate.zone.name,
-          '#ffcf5c'
-        );
-        this.guideTargetsScratch.length = 0;
-        this.guideTargetsScratch.push(primary);
-      }
-    } else if (secondaryPad) {
-      const secId = `pad:${secondaryPad.config.id}`;
-      if (!primary || primary.id !== secId) {
-        const isAff = secondaryPad === nearestAffordablePad;
-        const sec = this.setGuideSlot(
-          1,
-          secId,
-          secondaryPad.worldX,
-          secondaryPad.worldZ,
-          isAff ? '🔓' : '🔒',
-          secondaryPad.config.name,
-          isAff ? '#6ee787' : '#9be7ff'
-        );
-        this.guideTargetsScratch.push(sec);
-      }
-    } else if (activeFrontierGate) {
-      const gateId = `guide_frontier:${activeFrontierGate.zone.id}`;
-      if (!primary || primary.id !== gateId) {
-        const sec = this.setGuideSlot(
-          1,
-          gateId,
-          activeFrontierGate.x,
-          activeFrontierGate.z,
-          '⚔️',
-          activeFrontierGate.zone.name,
-          '#ffcf5c'
-        );
-        this.guideTargetsScratch.push(sec);
-      }
     }
 
     this.offscreenIndicators.update(
@@ -4333,7 +3811,15 @@ class JapanHistoryAutomationGame {
   // -------------------------------------------------------------------------
   // RPGフロンティア開拓（関所投資・採取ノード・宝箱・HUD同期・デバッグ）
   // -------------------------------------------------------------------------
-  private getToolKindForFrontierNode(kind: FrontierNodeKind, era: EraConfig): ToolActionKind {
+  private getToolKindForFrontierNode(
+    kind: FrontierNodeKind,
+    itemId: ItemId,
+    era: EraConfig
+  ): ToolActionKind {
+    if (itemId === 'fish') return 'fishing_rod';
+    if (itemId === 'cocoon' || itemId === 'tea_leaf' || itemId === 'crop') {
+      return 'sickle_harvest';
+    }
     switch (kind) {
       case 'wild_hunt':
         return 'spear_hunt';
@@ -4372,6 +3858,8 @@ class JapanHistoryAutomationGame {
       this.juice.playPickaxeHit();
       this.juice.playRockBreak();
       this.isoCamera.triggerShake(0.09, 0.12);
+    } else if (hitKind === 'fishing_rod') {
+      this.juice.playFishCatch();
     } else if (hitKind === 'laser_beam') {
       this.juice.playLaserZap();
       this.juice.playCurrencyCollect();
@@ -4714,21 +4202,6 @@ class JapanHistoryAutomationGame {
     return unlockedZone.id;
   }
 
-  /** 表示中かつ未解放の全拡張パッド＋アクティブ関所における指定建築資材の総残数を取得 */
-  private getRemainingVisibleMaterialDemand(itemId: ItemId): number {
-    let needed = 0;
-    for (let i = 0; i < this.world.pads.length; i++) {
-      const pad = this.world.pads[i];
-      if (!pad || !pad.visible || pad.unlocked) continue;
-      needed += pad.remainingMaterials[itemId] ?? 0;
-    }
-    const activeGate = this.frontierSystem.getStateSnapshot(this.player.position).activeGate;
-    if (activeGate) {
-      needed += activeGate.remainingMaterials[itemId] ?? 0;
-    }
-    return needed;
-  }
-
   /** 上部HUD「背中」ピルからのワンタップ換金整理（全アイテムを安全に処分して少額換金） */
   private recycleAllCarriedCargo(): void {
     const count = this.player.getCarryCount();
@@ -4779,148 +4252,30 @@ class JapanHistoryAutomationGame {
   private syncCameraTerritoryZoom(): void {
     const era = this.getCurrentEra();
     const { unlockedCount, maxGridDist } = this.world.getTerritoryMetrics();
-    const frontierCleared = this.frontierSystem.getStateSnapshot(this.player.position).clearedZones;
-    const baseGridDist =
-      era.id === 'jomon' ? 4.4 : era.id === 'edo' ? 5.2 : era.id === 'meiji' ? 6.0 : 6.8;
-    this.isoCamera.updateTerritoryScale(era.cameraBaseZoom, unlockedCount, maxGridDist, baseGridDist);
-    this.isoCamera.setOverviewZoomForEra(era.mapHalfExtentTiles + 1.4 + frontierCleared * 1.6);
+    this.isoCamera.updateTerritoryScale(era.cameraBaseZoom, unlockedCount, maxGridDist, 4.0);
+    // 3×3グリッド全体（27×27タイル → 半幅 13.5タイル = ±35.1m）を鳥瞰パノラマで綺麗に収める
+    this.isoCamera.setOverviewZoomForEra(13.5);
   }
 
   private computeQuestMessage(): string {
     const era = this.getCurrentEra();
-    const { unlockedCount } = this.world.getTerritoryMetrics();
-    const ratio = era.plots.length > 0 ? unlockedCount / era.plots.length : 1;
+    const snap = this.frontierSystem.getStateSnapshot(this.player.position);
     const nextEra = ALL_ERAS[this.currentEraIndex + 1];
 
-    if (unlockedCount >= era.plots.length) {
-      return nextEra ? `${nextEra.name}へ進化しよう！` : '令和・未来の完全自動化を達成！';
+    if (snap.isEraCompleted) {
+      return nextEra
+        ? `🗺️ 時代ワープから「${nextEra.name}」へ進もう！`
+        : '🏆 全時代の9エリア冒険を完全制覇しました！';
     }
-    if (ratio >= 0.7 && nextEra) {
-      return `進化ボタンで${nextEra.name}へ進めます！`;
+    if (snap.activeGate) {
+      const ag = snap.activeGate;
+      if (ag.requireTalkToVillager && !ag.hasTalked) {
+        const villagerName = snap.activeZone?.villager.name ?? ag.guideName;
+        return `💬 ${villagerName}に話しかけて「${ag.incidentTitle}」を聞こう！`;
+      }
+      return `⚔️ エリア${ag.zoneIndex}「${ag.zoneName}」の関所へ条件を届けよう！`;
     }
-
-    if (era.id === 'jomon') {
-      if (this.player.hasCargoItem('lumber') && this.currency >= 8) {
-        return '白点線 BuildPad（お米＋木材）で施設を解放しよう！';
-      }
-      if (this.currencySystem.getTowerCount() > 0 && this.player.getCarryCount() === 0) {
-        return '交換所の南（手前）のお米タワーに近づいて回収しよう！';
-      }
-      if (this.player.hasCargoItem('cooked_meat')) {
-        return '中央 🍖 交換所（接客販売）で焼き肉を売ろう！';
-      }
-      if (this.player.hasCargoItem('raw_meat')) {
-        return '西側の 🔥 焚き火（🥩 生肉投入）で焼こう！';
-      }
-      if (this.player.hasCargoItem('log')) {
-        return '東側の製材台（🪵 丸太投入）で木材を作ろう！';
-      }
-      if (this.jomonSystem.campfireStation?.hasOutput()) {
-        return '西側の 🔥 焚き火から焼き肉（🍖）を受け取ろう！';
-      }
-      if (this.jomonSystem.sawmillStation?.hasOutput()) {
-        return '東側の製材・木材ストックから木材（🧱）を受け取ろう！';
-      }
-      if (this.currency >= 8) {
-        return '東側の森で 🪵 伐採→東の製材台で木材を集めよう！';
-      }
-      return '西側の草原で 🥩 狩猟→西の 🔥 焚き火→中央 🍖 交換所でお米を集めよう！';
-    }
-
-    if (era.id === 'edo') {
-      if (this.player.hasCargoItem('roof_tile') && this.currency >= 10) {
-        return '白点線 BuildPad（小判＋🏯瓦）で江戸の施設を解放しよう！';
-      }
-      if (this.currencySystem.getTowerCount() > 0 && this.player.getCarryCount() === 0) {
-        return '南の小判タワーに近づいて小判を回収しよう！';
-      }
-      if (this.player.hasCargoItem('katana')) {
-        return '南西の ⛵ 北前船ドックへ日本刀（⚔️）を積み込んで大口出荷！';
-      }
-      if (this.player.hasCargoItem('fish')) {
-        return '中央 🍣 寿司屋台で鮮魚（🐟）を売って小判を稼ごう！';
-      }
-      if (this.player.hasCargoItem('iron_ore') || this.player.hasCargoItem('charcoal')) {
-        return '西側の鍛冶屋へ ⛏️鉄鉱石＋🔥木炭 を投入して日本刀を鍛えよう！';
-      }
-      if (this.player.hasCargoItem('raw_stone')) {
-        return '東側の瓦窯へ 🪨原石 を投入して 🏯瓦 を焼こう！';
-      }
-      if (this.era234System.getStationById('edo_blacksmith')?.hasOutput()) {
-        return '鍛冶屋から ⚔️日本刀 を受け取って北前船へ積もう！';
-      }
-      if (this.era234System.getStationById('edo_kiln')?.hasOutput()) {
-        return '東の瓦窯から 🏯瓦 を受け取って施設を拡張しよう！';
-      }
-      if (this.currency >= 18) {
-        return '北東の石切場で 🪨原石→東の瓦窯で 🏯瓦 を作って拡張しよう！';
-      }
-      return '西の桟橋で 🎣釣り→🍣寿司屋台／北西で鉄鉱石＋木炭→鍛冶屋→⛵北前船！';
-    }
-
-    if (era.id === 'meiji') {
-      if (this.player.hasCargoItem('brick_steel') && this.currency >= 20) {
-        return '白点線 BuildPad（円札＋🧱レンガ・鋼鉄）で明治の施設を解放しよう！';
-      }
-      if (this.currencySystem.getTowerCount() > 0 && this.player.getCarryCount() === 0) {
-        return '南の円札タワーに近づいて資金を回収しよう！';
-      }
-      if (this.player.hasCargoItem('raw_silk')) {
-        return '南西 🚂 SL貨車へ生糸を積込（満タン輸出ボーナス）または 🏛️取引所で売却！';
-      }
-      if (this.player.hasCargoItem('cocoon')) {
-        return '西の富岡製糸場へ 🐛繭（＋🪨石炭）を投入して 🧵生糸 を紡ごう！';
-      }
-      if (this.player.hasCargoItem('iron_ore')) {
-        return '東の溶鉱炉へ ⛏️鉄鉱石（＋🪨石炭）を投入して 🧱レンガ・鋼鉄 を作ろう！';
-      }
-      if (this.player.hasCargoItem('coal')) {
-        return '🪨石炭を西の製糸場（生糸）または東の溶鉱炉（建材）へ投入しよう！';
-      }
-      if (this.era234System.getStationById('meiji_silk_mill')?.hasOutput()) {
-        return '富岡製糸場から 🧵生糸 を受け取って 🚂SL貨車へ運ぼう！';
-      }
-      if (this.era234System.getStationById('meiji_furnace')?.hasOutput()) {
-        return '東の溶鉱炉から 🧱レンガ・鋼鉄 を受け取って施設を拡張しよう！';
-      }
-      if (this.currency >= 40) {
-        return '北東の鉄鉱床＋北の炭鉱→東の溶鉱炉で 🧱レンガ・鋼鉄 を作ろう！';
-      }
-      return '北西の桑畑で 🐛繭＋北の炭鉱で 🪨石炭→製糸場→🚂SL輸出で稼ごう！';
-    }
-
-    if (era.id === 'reiwa') {
-      if (this.player.hasCargoItem('precision_unit') && this.currency >= 40) {
-        return '白点線 BuildPad（デジタル通貨＋⚙️精密ユニット）で未来都市を拡張しよう！';
-      }
-      if (this.currencySystem.getTowerCount() > 0 && this.player.getCarryCount() === 0) {
-        return '南のデジタル通貨タワーから資金を回収しよう！';
-      }
-      if (this.player.hasCargoItem('smart_ev')) {
-        return '南西 🚅 新幹線ターミナルで高速出荷、または中央 🥤 自販機通りで販売！';
-      }
-      if (this.player.hasCargoItem('ai_chip')) {
-        return '南西のロボット組立ラインへ 🖥️AIチップ投入（中央自販機で即売りもOK）！';
-      }
-      if (this.player.hasCargoItem('energy_cell')) {
-        return '東のハイテク加工機へ 🔋エネルギー（＋💎レアメタル）を投入しよう！';
-      }
-      if (this.player.hasCargoItem('rare_metal')) {
-        return '西の半導体ファブ（稼ぐ）か東のハイテク加工機（拡張）へ 💎投入！';
-      }
-      if (this.era234System.getStationById('reiwa_robot_line')?.hasOutput()) {
-        return 'ロボット組立ラインから 🚗家電・EV を受け取って 🚅新幹線出荷！';
-      }
-      if (this.era234System.getStationById('reiwa_semicon')?.hasOutput()) {
-        return '半導体ファブから 🖥️AIチップ を受け取ってロボット組立へ運ぼう！';
-      }
-      if (this.era234System.getStationById('reiwa_hightech_fab')?.hasOutput()) {
-        return '東のハイテク加工機から ⚙️精密ユニット を受け取って拡張しよう！';
-      }
-      return '北西で 💎レアメタル→半導体→ロボ組立→🚅新幹線／北東の 🔋エネルギーで拡張！';
-    }
-
-    return `${era.resourceName}を集めてハブへ運ぼう！`;
+    return `${era.resourceName}を集めてエリア1の${era.deliveryHubLabel}へ届けよう！`;
   }
 
   private openVipQuiz(): void {
@@ -5045,10 +4400,7 @@ class JapanHistoryAutomationGame {
 
   private saveGameState(): void {
     const padStates = this.world.exportPadStates();
-    const stationStates = {
-      ...this.jomonSystem.exportStationStates(),
-      ...this.era234System.exportStationStates(),
-    };
+    const stationStates = this.frontierSystem.exportProcessorStates();
     const playerCarriedItems = this.player.getCarriedItemsSnapshot();
     const missionSave = this.addiction.getMissionSaveState();
     this.frontierSaveState = this.frontierSystem.exportSaveState(this.frontierSaveState);
@@ -5088,10 +4440,11 @@ class JapanHistoryAutomationGame {
     window.__GAME_DEBUG__ = {
       getSnapshot: () => {
         const era = this.getCurrentEra();
-        const { unlockedCount } = this.world.getTerritoryMetrics();
+        const fs = this.frontierSystem.getStateSnapshot(this.player.position);
         this.automation.collectManagerBadges(this.managerBadgesScratch);
-        const campfire = this.jomonSystem.campfireStation;
-        const sawmill = this.jomonSystem.sawmillStation;
+        const activeProcessors = this.frontierSystem.getActiveProcessors();
+        const campfire = activeProcessors.find((st) => st.config.visualKind === 'campfire') ?? null;
+        const sawmill = activeProcessors.find((st) => st.config.visualKind === 'sawmill') ?? null;
         const towerPos = this.currencySystem.getTowerPosition();
         return {
           screenMode: this.screenMode,
@@ -5106,9 +4459,9 @@ class JapanHistoryAutomationGame {
           maxCarry: this.player.getMaxCapacity(),
           carriedItems: this.player.getCarriedItemsSnapshot(),
           towerCount: this.currencySystem.getTowerCount(),
-          unlockedPlotCount: unlockedCount,
-          totalPlots: era.plots.length,
-          eraProgress: era.plots.length > 0 ? Number((unlockedCount / era.plots.length).toFixed(2)) : 1,
+          unlockedPlotCount: fs.clearedZones,
+          totalPlots: FRONTIER_AREA_COUNT,
+          eraProgress: Number((fs.clearedZones / FRONTIER_AREA_COUNT).toFixed(2)),
           cameraZoom: Number(this.isoCamera.getCurrentZoom().toFixed(4)),
           activeWorkerCount: this.automation.getWorkerCount(),
           workerBreakdown: this.automation.getWorkerBreakdown(),
@@ -5132,10 +4485,10 @@ class JapanHistoryAutomationGame {
               : null,
           },
           jomonStats: {
-            aliveBoars: this.jomonSystem.getAliveBoarCount(),
-            matureTrees: this.jomonSystem.getMatureTreeCount(),
-            waitingCustomerOrder: this.jomonSystem.getWaitingCustomerOrder(),
-            servedCount: this.jomonSystem.getServedCount(),
+            aliveBoars: 0,
+            matureTrees: 0,
+            waitingCustomerOrder: 0,
+            servedCount: 0,
           },
           playerPos: {
             x: Number(this.player.position.x.toFixed(2)),
@@ -5144,18 +4497,18 @@ class JapanHistoryAutomationGame {
           playerToolAction: this.player.getActiveToolAction(),
           workerToolActions: this.automation.getActiveWorkerToolCounts(),
           coreUpgradeCap: getEraCoreUpgradeCap(this.currentEraIndex),
-          eraStations: this.era234System.stations.map((st) => ({
+          eraStations: activeProcessors.map((st) => ({
             id: st.config.id,
             input: st.getInputCount(),
             secondaryInput: st.getSecondaryInputCount(),
             output: st.getOutputCount(),
             processing: st.isProcessing(),
           })),
-          shipmentDock: this.era234System.getShipmentStatus(),
-          era234Nodes: this.era234System.getActiveNodeStats(),
-          damagedBoars: this.jomonSystem.getDamagedBoarCount(),
-          damagedTrees: this.jomonSystem.getDamagedTreeCount(),
-          fallingTrees: this.jomonSystem.getFallingTreeCount(),
+          shipmentDock: null,
+          era234Nodes: { totalNodes: 0, readyNodes: 0, damagedNodes: 0 },
+          damagedBoars: 0,
+          damagedTrees: 0,
+          fallingTrees: 0,
           aiAutoAvailable: this.automation.isAiAvailable(),
           aiAutoEnabled: this.aiAutoEnabled,
           wallActive: this.wallSystem.isWallActive(),
@@ -5205,16 +4558,10 @@ class JapanHistoryAutomationGame {
                 },
               }
             : null,
-          vendorSpotPos: (() => {
-            const vp =
-              era.id === 'jomon'
-                ? this.jomonSystem.vendorSpotPos
-                : this.era234System.vendorSpotPos;
-            return {
-              x: Number((vp ? vp.x : 0).toFixed(2)),
-              z: Number((vp ? vp.z : 0).toFixed(2)),
-            };
-          })(),
+          vendorSpotPos: {
+            x: Number(this.world.deliveryZonePos.x.toFixed(2)),
+            z: Number(this.world.deliveryZonePos.z.toFixed(2)),
+          },
           currencyTowerPos: {
             x: Number(towerPos.x.toFixed(2)),
             z: Number(towerPos.z.toFixed(2)),
@@ -5265,28 +4612,25 @@ class JapanHistoryAutomationGame {
               remainingCost: p.remainingCost,
               remainingMaterials: { ...p.remainingMaterials },
             })),
-          frontier: (() => {
-            const fs = this.frontierSystem.getStateSnapshot(this.player.position);
-            return {
-              clearedZones: fs.clearedZones,
-              totalZones: fs.totalZones,
-              activeZoneIndex: fs.activeZoneIndex,
-              playerCurrentZone: fs.playerCurrentZone,
-              playerCurrentArea: fs.playerCurrentArea,
-              currentZoneName: fs.currentZoneName,
-              activeMissionHasTalked: fs.activeMissionHasTalked,
-              isEraCompleted: fs.isEraCompleted,
-              activeGatePos: fs.activeGate
-                ? {
-                    x: Number(fs.activeGate.worldX.toFixed(2)),
-                    z: Number(fs.activeGate.worldZ.toFixed(2)),
-                  }
-                : null,
-              activeBuff: fs.activeBuff
-                ? `${fs.activeBuff.kind}:${Math.ceil(fs.activeBuff.remainingSec)}s`
-                : null,
-            };
-          })(),
+          frontier: {
+            clearedZones: fs.clearedZones,
+            totalZones: fs.totalZones,
+            activeZoneIndex: fs.activeZoneIndex,
+            playerCurrentZone: fs.playerCurrentZone,
+            playerCurrentArea: fs.playerCurrentArea,
+            currentZoneName: fs.currentZoneName,
+            activeMissionHasTalked: fs.activeMissionHasTalked,
+            isEraCompleted: fs.isEraCompleted,
+            activeGatePos: fs.activeGate
+              ? {
+                  x: Number(fs.activeGate.worldX.toFixed(2)),
+                  z: Number(fs.activeGate.worldZ.toFixed(2)),
+                }
+              : null,
+            activeBuff: fs.activeBuff
+              ? `${fs.activeBuff.kind}:${Math.ceil(fs.activeBuff.remainingSec)}s`
+              : null,
+          },
         };
       },
       addCurrency: (amount: number) => {
@@ -5322,6 +4666,17 @@ class JapanHistoryAutomationGame {
         this.openVillagerDialogue(snap.activeZone);
         return true;
       },
+      toggleOverview: () => {
+        const active = this.isoCamera.toggleOverviewMode();
+        this.hud.setOverviewActive(active);
+        this.screens.syncSettingsState({ overviewActive: active });
+        return active;
+      },
+      fastTravelArea: (areaIndex: number) => {
+        if (!this.frontierSystem.isAreaAccessible(areaIndex)) return false;
+        this.handleFastTravelArea(areaIndex);
+        return true;
+      },
       triggerWallNow: () => {
         this.triggerWallEvent();
       },
@@ -5339,9 +4694,9 @@ class JapanHistoryAutomationGame {
       },
       spawnRareNow: () => {
         this.rareEncounter.forceSpawnNear(
-          this.player.position.x,
-          this.player.position.z,
-          this.world.clampWalkablePosition,
+          THREE.MathUtils.clamp(this.player.position.x, -7.5, 7.5),
+          THREE.MathUtils.clamp(this.player.position.z, -7.5, 7.5),
+          this.clampArea1Walkable,
           this.world.upgradeTentPos
         );
         this.juice.playRareAppear();
@@ -5389,10 +4744,7 @@ class JapanHistoryAutomationGame {
 
     const padStates = this.world.exportPadStates();
     const frontierState = this.frontierSystem.exportSaveState(this.frontierSaveState);
-    const stationStates = {
-      ...this.jomonSystem.exportStationStates(),
-      ...this.era234System.exportStationStates(),
-    };
+    const stationStates = this.frontierSystem.exportProcessorStates();
     const carriedItems = this.player.getCarriedItemsSnapshot();
     const px = this.player.position.x;
     const pz = this.player.position.z;
@@ -5407,8 +4759,6 @@ class JapanHistoryAutomationGame {
       this.vipVisitor.group,
       this.world.rootGroup,
       this.frontierSystem.rootGroup,
-      this.jomonSystem.group,
-      this.era234System.group,
       this.currencySystem.group,
       this.automation.group,
       this.wallSystem.group,
@@ -5457,9 +4807,10 @@ class JapanHistoryAutomationGame {
       this.vipVisitor.spawn();
     }
     this.world = new IslandWorld(era, this.palette, this.assetManager);
-    this.frontierSystem = new FrontierSystem(era, this.palette);
+    this.frontierSystem = new FrontierSystem(era, this.palette, this.assetManager);
     this.world.setExtraWalkableCheck(this.checkFrontierWalkable);
     this.frontierSystem.restoreSaveState(frontierState);
+    this.frontierSystem.restoreProcessorStates(stationStates);
     this.jomonSystem = new JomonWildernessSystem(era, this.palette, this.assetManager);
     this.era234System = new Era234FieldSystem(era, this.palette, this.assetManager);
     const towerCoords = this.getCurrencyTowerCoords(era);
@@ -5499,9 +4850,6 @@ class JapanHistoryAutomationGame {
       padStates.plotLevels,
       padStates.plotRemainingMaterials
     );
-    this.jomonSystem.syncUnlockedPlots(this.world.pads);
-    this.jomonSystem.restoreStationStates(stationStates);
-    this.era234System.restoreStationStates(stationStates);
     if (this.wallTriggeredInCurrentEra && this.currentEraIndex < ALL_ERAS.length - 1) {
       this.wallSystem.activateWall();
     }
@@ -5515,8 +4863,6 @@ class JapanHistoryAutomationGame {
       this.vipVisitor.group,
       this.world.rootGroup,
       this.frontierSystem.rootGroup,
-      this.jomonSystem.group,
-      this.era234System.group,
       this.currencySystem.group,
       this.automation.group,
       this.wallSystem.group,

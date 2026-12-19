@@ -271,8 +271,8 @@ export const ITEM_DEFS: Record<ItemId, ItemDefinition> = {
   },
   crop: {
     id: 'crop',
-    name: '収穫物',
-    icon: '📦',
+    name: '稲穂',
+    icon: '🌾',
     primaryColor: 0xf3c64f,
     secondaryColor: 0x7b4f2c,
     stackHeight: 0.14,

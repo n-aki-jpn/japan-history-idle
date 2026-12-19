@@ -153,6 +153,10 @@ const CLOUD_PUFF_OFFSETS: readonly [number, number, number, number][] = [
 ];
 const CLOUD_CLUSTER_COUNT = 34;
 const BIRD_COUNT = 18;
+/** 3×3グリッド全体（縦横3マス × 9タイル = 27タイル、±35.1m）のワールド基準定数 */
+const GRID_3X3_HALF_EXTENT = 13.5 * TILE_SIZE; // 35.1m
+const GRID_3X3_CLEAR_HALF = 37.2;              // 外周本土の森林・建築を除外するクリア領域（±37.2m）
+const GRID_3X3_COAST_Z = 35.6;                 // 南海岸線（row=+1 エリア7/8/9のすぐ南）
 
 /**
  * 時代別の浮島ワールド管理
@@ -179,7 +183,7 @@ export class IslandWorld {
   public readonly deliveryZonePos = new THREE.Vector3(TILE_SIZE * 0.82, 0.05, 0.22);
   public readonly granaryTargetPos = new THREE.Vector3(TILE_SIZE * 1.12, 0.85, -0.22);
   public readonly upgradeTentPos = new THREE.Vector3();
-  public readonly recycleBoxPos = new THREE.Vector3(-2 * TILE_SIZE, 0, 3 * TILE_SIZE);
+  public readonly recycleBoxPos = new THREE.Vector3(-2 * TILE_SIZE, 0, 3.2 * TILE_SIZE);
   private hubGroup: THREE.Group | null = null;
   private granaryBounceTimer = 0;
   private deliveryRingMesh: THREE.Mesh | null = null;
@@ -373,13 +377,13 @@ export class IslandWorld {
       opacity: 0.38,
       depthWrite: false,
     });
-    const baseRadius = (this.era.mapHalfExtentTiles + 2.0) * TILE_SIZE;
+    const baseRadius = GRID_3X3_COAST_Z + 4.5;
     for (let i = 0; i < 5; i++) {
-      const rIn = baseRadius + i * 2.8;
-      const thickness = i >= 3 ? 0.24 : 0.18;
+      const rIn = baseRadius + i * 4.4;
+      const thickness = i >= 3 ? 0.34 : 0.24;
       const ringGeo = this.cachedGeo(`foam_${this.era.id}_${i}`, () => {
         // rotateX(-PI/2) 後、theta ∈ [PI, 2*PI] が南側(+Z)の開放港湾になる
-        const g = new THREE.RingGeometry(rIn, rIn + thickness, 48, 1, Math.PI * 1.04, Math.PI * 0.92);
+        const g = new THREE.RingGeometry(rIn, rIn + thickness, 56, 1, Math.PI * 1.12, Math.PI * 0.76);
         g.rotateX(-Math.PI / 2);
         return g;
       });
@@ -624,7 +628,7 @@ export class IslandWorld {
    */
   private buildRecycleBox(): void {
     const rx = -2 * TILE_SIZE;
-    const rz = 3 * TILE_SIZE;
+    const rz = 3.2 * TILE_SIZE;
     this.recycleBoxPos.set(rx, 0, rz);
 
     const g = new THREE.Group();
@@ -766,8 +770,9 @@ export class IslandWorld {
   }
 
   /**
-   * 初期浮島の外周エッジを自動検出し、時代別の縁取りリップ＆崖面ディテールを
-   * すべて InstancedMesh にバッチ化して配置（60fps維持＆100% dispose対応）
+   * 3×3グリッド全体の南海岸線（z = GRID_3X3_COAST_Z, x ∈ [-35.1, +35.1]）に
+   * 時代別の護岸リップ＆崖面トリムを InstancedMesh 一括バッチ配置する。
+   * ※中央エリア1の4辺は隣接エリア2/4/6/8と完全に陸続きのため崖・段差は一切置かない。
    */
   private buildIslandRimAndCliffTrim(): void {
     interface RimEdge {
@@ -777,24 +782,15 @@ export class IslandWorld {
       idx: number;
     }
     const edges: RimEdge[] = [];
-    const offset = TILE_SIZE * 0.506;
-    const dirs: readonly [number, number, number][] = [
-      [0, 1, 0],             // South（南側の海岸線のみに崖リップ・護岸を配置し、西・北・東は本土と陸続きにする）
-    ];
-
-    for (const tile of this.era.starterTiles) {
-      const wx = tile.gridX * TILE_SIZE;
-      const wz = tile.gridY * TILE_SIZE;
-      for (const [dx, dz, rotY] of dirs) {
-        if (tile.kind === 'waterfall' && dz === 1) continue;
-        if (this.unlockedGridKeys.has(`${tile.gridX + dx},${tile.gridY + dz}`)) continue;
-        edges.push({
-          x: wx + dx * offset,
-          z: wz + dz * offset,
-          rotY,
-          idx: edges.length,
-        });
-      }
+    const spanTiles = 27; // 3×3マス × 9タイル = 27タイル幅
+    const startX = -((spanTiles - 1) * 0.5) * TILE_SIZE;
+    for (let i = 0; i < spanTiles; i++) {
+      edges.push({
+        x: startX + i * TILE_SIZE,
+        z: GRID_3X3_COAST_Z,
+        rotY: 0,
+        idx: i,
+      });
     }
     if (edges.length === 0) return;
 
@@ -926,45 +922,40 @@ export class IslandWorld {
     }
   }
 
-  /** 外周海上に浮かぶ2層・34個のふわふわ雲海クラスタを初期化（近接本土・ジョイスティックに被らない高度と距離） */
+  /** 3×3ワールド外周上空に浮かぶ2層・34個のふわふわ雲海クラスタを初期化（俯瞰時も9エリアを遮らない距離） */
   private initCloudClusters(): void {
-    const nearR = (this.era.mapHalfExtentTiles + 7.5) * TILE_SIZE;
-    const farR = (this.era.mapHalfExtentTiles + 14.5) * TILE_SIZE;
+    const nearR = GRID_3X3_HALF_EXTENT + 14.5;
+    const farR = GRID_3X3_HALF_EXTENT + 32.0;
     for (let i = 0; i < CLOUD_CLUSTER_COUNT; i++) {
       const angle = (i / CLOUD_CLUSTER_COUNT) * Math.PI * 2 + (i % 2 === 0 ? 0.14 : -0.09);
       const isOuter = i % 2 === 1;
-      const r = (isOuter ? farR : nearR) + ((i * 29) % 10) * 0.9;
+      const r = (isOuter ? farR : nearR) + ((i * 29) % 10) * 1.1;
       this.clouds.push({
         baseX: Math.cos(angle) * r,
-        baseY: isOuter ? 10.2 + ((i * 23) % 10) * 0.36 : 7.2 + ((i * 19) % 10) * 0.25,
+        baseY: isOuter ? 12.2 + ((i * 23) % 10) * 0.42 : 9.0 + ((i * 19) % 10) * 0.3,
         baseZ: Math.sin(angle) * r,
         driftSpeed: 0.14 + (i % 4) * 0.045,
         driftRange: 2.2 + (i % 3) * 0.95,
         phase: i * 1.37,
-        scale: isOuter ? 3.8 + (i % 4) * 0.55 : 2.5 + (i % 4) * 0.32,
+        scale: isOuter ? 4.2 + (i % 4) * 0.6 : 2.8 + (i % 4) * 0.36,
       });
     }
     this.updateClouds(0);
   }
 
   /**
-   * 連続する日本本土大陸（西・北・東がプレイ可能エリアと段差なく陸続き）を構築
-   * - 南側（z > +(M + 0.52) * TILE_SIZE）のみを開放港湾として海へ開く
-   * - 拡張パッド・幹線道路・メガモニュメント・明治SL・令和新幹線高架との干渉ゼロを厳守
+   * 3×3グリッド全体（x ∈ [-35.1, +35.1], z ∈ [-35.1, +35.1]）をシームレスに支える連続日本本土大陸を構築
+   * - 南海岸線を coastZ = 35.6（エリア7/8/9のすぐ南）へ配置し、9エリアすべてを100%平坦な陸地上に収める
+   * - x ∈ [-37.2, +37.2] かつ z ∈ [-37.2, +37.2] は外周森林・丘陵・建築・街灯から完全にクリアに保つ
    */
   private buildSurroundingMainland(): void {
     const id = this.era.id;
-    const M = this.era.mapHalfExtentTiles;
-    const coastZ = (M + 0.52) * TILE_SIZE;
-    const shoreR = (M + 3.2) * TILE_SIZE;
+    const coastZ = GRID_3X3_COAST_Z;
 
     const hash01 = (seed: number): number => {
       const v = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
       return v - Math.floor(v);
     };
-
-    const startAng = -Math.PI * 1.06;
-    const endAng = Math.PI * 0.04;
 
     const rockColor = this.getRockColor();
     const flatLandColor =
@@ -1001,30 +992,29 @@ export class IslandWorld {
     const hillMat = this.palette.toon(`ml_hill_${id}`, hillColor);
     const mountainMat = this.palette.toon(`ml_mountain_${id}`, mountainColor);
 
-    // 1a. プレイ可能ステージと段差なく直結する広大な連続本土平地エプロン（上面 y = +0.005、タイル上面 y = +0.02 とシームレス）
-    // エリア2〜9（北進フロンティア渓谷）とその奥の連山・富士山までシームレスに支える奥行 420
-    const apronDepth = 420;
-    const apronGeo = this.cachedGeo('ml_apron_flat', () => new THREE.BoxGeometry(520, 0.56, apronDepth));
+    // 1a. 3×3グリッド全体と段差なく直結する広大な連続本土平地エプロン（上面 y = +0.005）
+    const apronDepth = 440;
+    const apronGeo = this.cachedGeo('ml_apron_flat', () => new THREE.BoxGeometry(620, 0.56, apronDepth));
     const apronMesh = new THREE.Mesh(apronGeo, flatLandMat);
     apronMesh.position.set(0, -0.275, coastZ - apronDepth * 0.5);
     apronMesh.receiveShadow = true;
     this.rootGroup.add(apronMesh);
 
-    // 南海岸の岩盤アンダーベース（海面 y = -0.44 へ自然に落とす）
-    const coastBankGeo = this.cachedGeo('ml_coast_bank', () => new THREE.BoxGeometry(520, 0.55, 2.2));
+    // 南海岸の岩盤アンダーベース（z = 35.6 から海面 y = -0.44 へ自然に落とす）
+    const coastBankGeo = this.cachedGeo('ml_coast_bank', () => new THREE.BoxGeometry(620, 0.55, 2.4));
     const coastBankMesh = new THREE.Mesh(coastBankGeo, cliffMat);
     coastBankMesh.position.set(0, -0.52, coastZ - 0.8);
     this.rootGroup.add(coastBankMesh);
 
-    // 1b. 主島の左右外側から南側港湾へ緩やかに張り出す有機的な湾岸岬（ペンインスラ）
+    // 1b. 3×3グリッドの東西外側から南側港湾へ緩やかに張り出す有機的な湾岸岬（ペンインスラ）
     const capeSlots: readonly { x: number; z: number; rx: number; rz: number; rot: number }[] = [
-      // 西側（南西岬：やや長めに張り出して美しい入江を作る）
-      { x: -(M + 4.4) * TILE_SIZE, z: coastZ + 4.5, rx: 10.5, rz: 9.0, rot: 0.2 },
-      { x: -(M + 6.8) * TILE_SIZE, z: coastZ + 11.5, rx: 12.5, rz: 10.5, rot: -0.15 },
-      { x: -(M + 10.2) * TILE_SIZE, z: coastZ + 17.5, rx: 14.0, rz: 10.0, rot: 0.35 },
-      // 東側（南東岬：カメラ手前なので背を低くコンパクトにして視界を遮らない）
-      { x: (M + 4.6) * TILE_SIZE, z: coastZ + 3.2, rx: 10.2, rz: 7.8, rot: -0.25 },
-      { x: (M + 7.6) * TILE_SIZE, z: coastZ + 8.5, rx: 11.5, rz: 8.2, rot: 0.18 },
+      // 西側岬（エリア7のさらに西から南湾へ緩やかに伸びる）
+      { x: -46.5, z: coastZ + 5.5, rx: 11.5, rz: 9.5, rot: 0.22 },
+      { x: -55.0, z: coastZ + 13.5, rx: 13.5, rz: 11.0, rot: -0.15 },
+      { x: -66.0, z: coastZ + 20.5, rx: 15.0, rz: 10.5, rot: 0.35 },
+      // 東側岬（エリア9のさらに東から南湾へ伸びる）
+      { x: 47.0, z: coastZ + 4.8, rx: 11.0, rz: 8.4, rot: -0.24 },
+      { x: 56.5, z: coastZ + 11.5, rx: 12.5, rz: 9.0, rot: 0.18 },
     ];
     const capeCliffInst = new THREE.InstancedMesh(discGeo, cliffMat, capeSlots.length);
     const capeTopInst = new THREE.InstancedMesh(discGeo, flatLandMat, capeSlots.length);
@@ -1047,50 +1037,37 @@ export class IslandWorld {
     this.rootGroup.add(capeCliffInst, capeTopInst);
     this.extraInstancedMeshes.push(capeCliffInst, capeTopInst);
 
-    // 1c. 中景丘陵＆奥地台地（20個＋渓谷両翼10個・地平線へなだらかにせり上がる緑の段丘。北部フロンティア渓谷は左右から挟み込む）
-    const frontierSouthZ = -(M + 1.4) * TILE_SIZE;
-    const frontierNorthZ = -(M + 62) * TILE_SIZE;
-    const baseMidSlots = 20;
-    const valleyHillSlots = 10;
-    const midSlots = baseMidSlots + valleyHillSlots;
+    // 1c. 中景丘陵＆奥地台地（西 x < -44 / 北 z < -44 / 東 x > +44 の3方向から3×3グリッドをぐるりと囲む）
+    const midSlots = 28;
     const midInst = new THREE.InstancedMesh(discGeo, hillMat, midSlots);
-    for (let i = 0; i < baseMidSlots; i++) {
-      const t = i / (baseMidSlots - 1);
-      const ang = THREE.MathUtils.lerp(startAng - 0.04, endAng + 0.04, t);
-      const rDisk = 24 + hash01(i * 7.3 + 11) * 9;
-      const dist = shoreR + 28 + rDisk * 0.72 + hash01(i * 2.9 + 5) * 14;
-      const h = 2.8 + hash01(i * 6.1 + 3) * 4.8;
-      let hx = Math.cos(ang) * dist;
-      const hz = Math.sin(ang) * dist;
-      const rx = rDisk * 1.2;
+    const startAng = -Math.PI * 1.05;
+    const endAng = Math.PI * 0.05;
+    for (let i = 0; i < midSlots; i++) {
+      const t = i / (midSlots - 1);
+      const ang = THREE.MathUtils.lerp(startAng, endAng, t);
+      const rDisk = 18 + hash01(i * 7.3 + 11) * 9;
+      const rx = rDisk * 1.15;
       const rz = rDisk * 0.95;
-      // 北部RPGフロンティア渓谷（x ∈ [-17.5, +17.5], z ∈ [frontierNorthZ, frontierSouthZ]）へ被る丘は左右へ退避して渓谷壁を形成
-      if (hz + rz * 0.88 > frontierNorthZ - 4 && hz - rz * 0.88 < frontierSouthZ && Math.abs(hx) < 17.8 + rx * 0.92) {
-        const side = hx < 0 ? -1 : 1;
-        hx = side * (18.8 + rx * 0.95 + (i % 3) * 3.5);
+      const h = 3.0 + hash01(i * 6.1 + 3) * 5.0;
+      const dist = 66 + rDisk * 0.65 + hash01(i * 2.9 + 5) * 20;
+      let hx = Math.cos(ang) * dist;
+      let hz = Math.sin(ang) * dist;
+      // 3×3クリア領域（±38.5m）へ一切被らないよう外周へ押し出す
+      if (Math.abs(hx) < 38.5 + rx * 0.95 && hz > -(38.5 + rz * 0.95)) {
+        if (Math.abs(hx) > Math.abs(hz)) {
+          hx = (hx < 0 ? -1 : 1) * (39.5 + rx);
+        } else {
+          hz = -(39.5 + rz);
+        }
+      }
+      if (hz > coastZ - 8) {
+        hz = coastZ - 8;
       }
       this.dummy.position.set(hx, h * 0.5 - 0.5, hz);
       this.dummy.rotation.set(0, ang + 0.5, 0);
       this.dummy.scale.set(rx, h, rz);
       this.dummy.updateMatrix();
       midInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    // 渓谷両翼の連なる中景丘陵（エリア2〜9の左右背後に奥行きを演出）
-    for (let j = 0; j < valleyHillSlots; j++) {
-      const side = j % 2 === 0 ? -1 : 1;
-      const row = Math.floor(j / 2);
-      const t = (row + 0.5) / (valleyHillSlots / 2);
-      const rDisk = 15 + hash01(j * 9.1 + 71) * 7;
-      const rx = rDisk * 1.05;
-      const rz = rDisk * 1.15;
-      const h = 3.2 + hash01(j * 5.7 + 43) * 4.6;
-      const hx = side * (32 + rx * 0.85 + hash01(j * 3.3 + 19) * 6);
-      const hz = THREE.MathUtils.lerp(frontierSouthZ - 14, frontierNorthZ + 6, t);
-      this.dummy.position.set(hx, h * 0.5 - 0.5, hz);
-      this.dummy.rotation.set(0, j * 0.7, 0);
-      this.dummy.scale.set(rx, h, rz);
-      this.dummy.updateMatrix();
-      midInst.setMatrixAt(baseMidSlots + j, this.dummy.matrix);
     }
     midInst.instanceMatrix.needsUpdate = true;
     this.rootGroup.add(midInst);
@@ -1103,15 +1080,12 @@ export class IslandWorld {
     const peakInst = new THREE.InstancedMesh(peakGeo, mountainMat, peakCount);
     for (let i = 0; i < ridgeCount; i++) {
       const t = i / (ridgeCount - 1);
-      const ang = THREE.MathUtils.lerp(startAng - 0.06, endAng + 0.06, t);
-      const dist = shoreR + 62 + hash01(i * 8.7 + 19) * 52;
+      const ang = THREE.MathUtils.lerp(startAng - 0.04, endAng + 0.04, t);
+      const dist = 98 + hash01(i * 8.7 + 19) * 48;
       const rx = 20 + hash01(i * 3.7 + 21) * 18;
-      const h = 8 + hash01(i * 5.1 + 23) * 12;
+      const h = 9 + hash01(i * 5.1 + 23) * 13;
       const mx = Math.cos(ang) * dist;
-      let mz = Math.sin(ang) * dist;
-      if (Math.abs(mx) < 18.5 + rx * 0.85 && mz + rx * 0.85 > frontierNorthZ - 4) {
-        mz = frontierNorthZ - 6 - rx * 0.92 - (i % 3) * 4;
-      }
+      const mz = Math.min(coastZ - 14, Math.sin(ang) * dist);
       this.dummy.position.set(mx, h * 0.45 - 0.4, mz);
       this.dummy.rotation.set(0, ang + i * 0.3, 0);
       this.dummy.scale.set(rx, h, rx * 0.8);
@@ -1120,15 +1094,12 @@ export class IslandWorld {
     }
     for (let i = 0; i < peakCount; i++) {
       const t = i / (peakCount - 1);
-      const ang = THREE.MathUtils.lerp(startAng - 0.05, endAng + 0.05, t);
-      const dist = shoreR + 82 + hash01(i * 9.3 + 31) * 85;
+      const ang = THREE.MathUtils.lerp(startAng - 0.04, endAng + 0.04, t);
+      const dist = 124 + hash01(i * 9.3 + 31) * 78;
       const rx = 22 + hash01(i * 4.3 + 37) * 20;
-      const h = 14 + hash01(i * 6.7 + 41) * 20;
+      const h = 16 + hash01(i * 6.7 + 41) * 22;
       const mx = Math.cos(ang) * dist;
-      let mz = Math.sin(ang) * dist;
-      if (Math.abs(mx) < 18.5 + rx * 0.85 && mz + rx * 0.85 > frontierNorthZ - 4) {
-        mz = frontierNorthZ - 10 - rx * 0.95 - (i % 4) * 5;
-      }
+      const mz = Math.min(coastZ - 18, Math.sin(ang) * dist);
       this.dummy.position.set(mx, h * 0.45 - 0.4, mz);
       this.dummy.rotation.set(0, ang * 1.3 + i, 0);
       this.dummy.scale.set(rx, h, rx * 0.85);
@@ -1140,18 +1111,18 @@ export class IslandWorld {
     this.rootGroup.add(ridgeInst, peakInst);
     this.extraInstancedMeshes.push(ridgeInst, peakInst);
 
-    // 2. 主島から地上レベルで途切れず地平線へ直結する幹線道路（西・北・東）＋沿道街灯／木
-    this.buildMainlandBridgesAndRoads(M, shoreR);
+    // 2. 3×3グリッド外周から地平線へ直結する幹線道路（西・北・東）＋外周沿道街灯
+    this.buildMainlandBridgesAndRoads();
 
-    // 3. 時代別の近接〜遠景外周文明＆大自然（InstancedMesh一括描画）
-    this.buildMainlandCivilization(M, shoreR, startAng, endAng, hash01);
+    // 3. 時代別の西・北・東外周文明＆大自然（InstancedMesh一括描画、±37.2mクリア厳守）
+    this.buildMainlandCivilization(hash01);
   }
 
-  /** 主島外周から地上レベルで地平線へ直結する時代別の幹線道路（西・北・東）と沿道プロップ */
-  private buildMainlandBridgesAndRoads(M: number, _shoreR: number): void {
+  /** 3×3グリッド外周（±35.1m以遠）から地平線へ直結する時代別の幹線道路（西・北・東）と沿道プロップ */
+  private buildMainlandBridgesAndRoads(): void {
     const id = this.era.id;
-    const roadStart = (M + 0.45) * TILE_SIZE;
-    const outerRoadLen = 220;
+    const roadStart = GRID_3X3_HALF_EXTENT + 0.1;
+    const outerRoadLen = 200;
     const roadZ = roadStart + outerRoadLen * 0.5;
 
     const roadMat = this.palette.toon(
@@ -1171,8 +1142,8 @@ export class IslandWorld {
       { color: id === 'jomon' ? 0xff9b38 : id === 'edo' ? 0xffdc78 : id === 'meiji' ? 0xffe992 : 0x52f2ff }
     );
 
-    const outerRoadGeo = this.cachedGeo('ml_outer_road', () => new THREE.BoxGeometry(2.8, 0.014, outerRoadLen));
-    const outerTrimGeo = this.cachedGeo('ml_outer_trim', () => new THREE.BoxGeometry(0.18, 0.018, outerRoadLen));
+    const outerRoadGeo = this.cachedGeo('ml_outer_road', () => new THREE.BoxGeometry(3.2, 0.014, outerRoadLen));
+    const outerTrimGeo = this.cachedGeo('ml_outer_trim', () => new THREE.BoxGeometry(0.2, 0.018, outerRoadLen));
     const postGeo = this.cachedGeo('ml_road_post', () => new THREE.CylinderGeometry(0.08, 0.12, 1.5, 6));
     const lampGeo = this.cachedGeo('ml_road_lamp', () => new THREE.SphereGeometry(0.18, 8, 6));
 
@@ -1182,31 +1153,26 @@ export class IslandWorld {
       0,              // 東
     ];
 
-    const markerStart = (M + 2.2) * TILE_SIZE;
+    const markerStart = GRID_3X3_CLEAR_HALF + 2.5;
     for (const angle of axes) {
       const grp = new THREE.Group();
       grp.rotation.y = Math.PI * 0.5 - angle;
 
-      // 地上直結の幹線道路（y = 0.012：連続本土 0.005 より上、拡張パッド点線 0.025 や解放タイル 0.02 より下）
       const road = new THREE.Mesh(outerRoadGeo, roadMat);
       road.position.set(0, 0.012, roadZ);
       road.receiveShadow = true;
       grp.add(road);
 
-      for (const sx of [-1.42, 1.42]) {
+      for (const sx of [-1.62, 1.62]) {
         const trim = new THREE.Mesh(outerTrimGeo, trimMat);
         trim.position.set(sx, 0.014, roadZ);
         grp.add(trim);
       }
 
-      // 沿道にかがり火／石灯籠／ガス灯／ネオン街灯を点々と配置し、奥行き感を強調
-      // ※北軸はフロンティア渓谷回廊内に専用門・灯籠を配置するため、渓谷区間（pz <= (M+62.5)*TILE_SIZE）はスキップ
-      const isNorthAxis = Math.abs(angle + Math.PI * 0.5) < 0.01;
-      for (let d = 0; d < 7; d++) {
-        const pz = markerStart + d * 8.5;
-        if (isNorthAxis && pz <= (M + 62.5) * TILE_SIZE) continue;
-        if (id === 'meiji' && Math.abs(pz - (M + 2.6) * TILE_SIZE) < 1.8) continue;
-        for (const sx of [-2.15, 2.15]) {
+      // 3×3クリア領域（±37.2m）の完全に外側から沿道街灯を点々と配置
+      for (let d = 0; d < 6; d++) {
+        const pz = markerStart + d * 10.5;
+        for (const sx of [-2.4, 2.4]) {
           const post = new THREE.Mesh(postGeo, postMat);
           post.position.set(sx, 0.75, pz);
           const lamp = new THREE.Mesh(lampGeo, lampMat);
@@ -1219,68 +1185,74 @@ export class IslandWorld {
     }
   }
 
-  /** 時代別の外周本土の自然（原生林・松並木）と街並み（竪穴住居・城下町・赤レンガ街・ネオ東京高層ビル群） */
-  private buildMainlandCivilization(
-    M: number,
-    shoreR: number,
-    startAng: number,
-    endAng: number,
-    hash01: (seed: number) => number
-  ): void {
+  /**
+   * 3×3グリッドの西（x < -38）・北（z < -38）・東（x > +38）外周を彩る時代別の自然＆街並み
+   * （原生林・城下町・赤レンガ街・ネオ東京高層ビル群を InstancedMesh 一括描画）
+   */
+  private buildMainlandCivilization(hash01: (seed: number) => number): void {
     const id = this.era.id;
-    const nearStartDist = (M + 1.85) * TILE_SIZE;
-    const padHalf = (M + 1.65) * TILE_SIZE;
-    const coastZ = (M + 0.15) * TILE_SIZE;
-    const slRailR = (M + 2.6) * TILE_SIZE;
-    const shinkansenZ = -(M + 1.8) * TILE_SIZE;
-
-    // プレイ可能領域・拡張パッド・北部フロンティア渓谷・南側港湾・幹線道路・メガモニュメント・鉄道高架との干渉判定
-    const frontierSouthZ = -(M + 1.4) * TILE_SIZE;
-    const frontierNorthZ = -(M + 62) * TILE_SIZE;
-    const megaBx = -(M + 5.8) * TILE_SIZE;
-    const megaBz = id === 'reiwa' ? -(M + 3.4) * TILE_SIZE : -(M + 2.2) * TILE_SIZE;
-    const neMegaBx = (M + 5.2) * TILE_SIZE;
-    const neMegaBz = -(M + 2.2) * TILE_SIZE;
+    const coastZ = GRID_3X3_COAST_Z;
+    const clearHalf = GRID_3X3_CLEAR_HALF;
+    const megaBx = -46;
+    const megaBz = -46;
+    const neMegaBx = 46;
+    const neMegaBz = -46;
 
     const isBlockedByCorridor = (x: number, z: number): boolean => {
-      if (Math.abs(x) < padHalf && Math.abs(z) < padHalf) return true;
-      // 北部RPGフロンティア渓谷回廊（x ∈ [-17.5, +17.5], z ∈ [-(M+62)*TILE_SIZE, -(M+1.4)*TILE_SIZE]）を完全クリア
-      if (Math.abs(x) <= 17.5 && z <= frontierSouthZ && z >= frontierNorthZ) return true;
-      if (z > coastZ && Math.abs(x) < (M + 2.6) * TILE_SIZE) return true;
-      if (x > (M + 1.5) * TILE_SIZE && z > (M + 1.5) * TILE_SIZE) return true;
-      if (Math.abs(x) < 2.8 && z < 0) return true;
-      if (Math.abs(z) < 2.8) return true;
-      if (id === 'reiwa') {
-        if (Math.hypot(x - megaBx, z - megaBz) < 7.2) return true;
-        if (Math.abs(z - shinkansenZ) < 2.8) return true;
-      } else {
-        if (Math.hypot(x - megaBx, z - megaBz) < 6.4) return true;
-        if (id === 'jomon' && Math.hypot(x - neMegaBx, z - neMegaBz) < 5.0) return true;
-        if (id === 'meiji') {
-          if (Math.hypot(x - neMegaBx, z - neMegaBz) < 5.2) return true;
-          if (Math.abs(Math.max(Math.abs(x), Math.abs(z)) - slRailR) < 2.1) return true;
-        }
-      }
+      // 3×3グリッド全体＋余裕帯（±37.2m）を完全クリア
+      if (Math.abs(x) <= clearHalf && Math.abs(z) <= clearHalf) return true;
+      // 南側海岸線＆港湾（z > 33.2）はクリア
+      if (z > coastZ - 2.4) return true;
+      // 西・北・東の幹線道路帯
+      if (Math.abs(x) < 3.6 && z < -clearHalf) return true;
+      if (Math.abs(z) < 3.6 && Math.abs(x) > clearHalf) return true;
+      // 北西・北東メガモニュメントおよび角櫓・煙突クリア帯
+      if (Math.hypot(x - megaBx, z - megaBz) < 9.5) return true;
+      if (Math.hypot(x - neMegaBx, z - neMegaBz) < 8.0) return true;
+      if (Math.hypot(x + 41, z + 40) < 5.5 || Math.hypot(x - 41, z + 40) < 5.5) return true;
       return false;
     };
 
-    // 拡張パッド直外から遠景丘陵まで、除外ゾーンを確実に避けつつサンプリング
-    const sampleLandPos = (seed: number, rMin: number, rMax: number): { x: number; z: number; ang: number } | null => {
+    // 西・北・東の3帯（x < -38.5 / z < -38.5 / x > +38.5）から均等にサンプリング
+    const sampleFlankPos = (
+      seed: number,
+      innerBand: number,
+      outerBand: number
+    ): { x: number; z: number; ang: number } | null => {
       for (let attempt = 0; attempt < 8; attempt++) {
         const s = seed + attempt * 37.3;
-        const ang = THREE.MathUtils.lerp(startAng + 0.03, endAng - 0.03, hash01(s * 1.37 + 3));
-        const dist = rMin + hash01(s * 2.91 + 7) * (rMax - rMin);
-        const x = Math.cos(ang) * dist;
-        const z = Math.sin(ang) * dist;
+        const sector = Math.floor(hash01(s * 1.13 + 2) * 3); // 0=West, 1=North, 2=East
+        const depth = innerBand + hash01(s * 2.91 + 7) * (outerBand - innerBand);
+        let x: number;
+        let z: number;
+        if (sector === 0) {
+          // West flank
+          x = -depth;
+          z = THREE.MathUtils.lerp(-outerBand * 0.9, coastZ - 3.5, hash01(s * 1.73 + 5));
+        } else if (sector === 1) {
+          // North flank
+          x = THREE.MathUtils.lerp(-outerBand * 0.95, outerBand * 0.95, hash01(s * 1.73 + 5));
+          z = -depth;
+        } else {
+          // East flank
+          x = depth;
+          z = THREE.MathUtils.lerp(-outerBand * 0.9, coastZ - 3.5, hash01(s * 1.73 + 5));
+        }
         if (!isBlockedByCorridor(x, z)) {
-          return { x, z, ang };
+          return { x, z, ang: Math.atan2(z, x) };
         }
       }
       return null;
     };
 
-    // 共通の木インスタンシングヘルパー
-    const placeForest = (count: number, rMin: number, rMax: number, foliageA: number, foliageB: number, baseScale: number): void => {
+    const placeForest = (
+      count: number,
+      innerBand: number,
+      outerBand: number,
+      foliageA: number,
+      foliageB: number,
+      baseScale: number
+    ): void => {
       const trunkGeo = this.cachedGeo('ml_tree_trunk', () => new THREE.CylinderGeometry(0.16, 0.24, 1.25, 6));
       const crownGeo = this.cachedGeo('ml_tree_crown', () => new THREE.ConeGeometry(0.95, 2.05, 7));
       const trunkMat = this.palette.toon(`ml_trunk_${id}`, 0x6c4328);
@@ -1295,10 +1267,10 @@ export class IslandWorld {
       let bIdx = 0;
 
       for (let i = 0; i < count; i++) {
-        const p = sampleLandPos(i * 11 + 101, rMin, rMax);
+        const p = sampleFlankPos(i * 11 + 101, innerBand, outerBand);
         if (!p) continue;
-        const s = baseScale * (0.8 + hash01(i * 4.3 + 55) * 0.65);
-        const baseY = p.z < -shoreR - 25 || Math.hypot(p.x, p.z) > shoreR + 28 ? 0.55 : 0.02;
+        const s = baseScale * (0.85 + hash01(i * 4.3 + 55) * 0.7);
+        const baseY = 0.02;
 
         this.dummy.position.set(p.x, baseY + 0.62 * s, p.z);
         this.dummy.rotation.set(0, hash01(i * 3.3) * Math.PI * 2, 0);
@@ -1326,19 +1298,19 @@ export class IslandWorld {
     };
 
     if (id === 'jomon') {
-      // 縄文：拡張パッドすぐ外から続く果てしない原生林（210本）＋遠景竪穴住居集落（26棟）
-      placeForest(210, nearStartDist, shoreR + 62, 0x4bb442, 0x358c38, 1.32);
+      // 縄文：3×3グリッドの西・北・東を包む豊かな原生林（240本）＋遠景竪穴住居集落（28棟）
+      placeForest(240, 38.5, 92, 0x4bb442, 0x358c38, 1.4);
 
-      const hutCount = 26;
+      const hutCount = 28;
       const baseGeo = this.cachedGeo('ml_jomon_hut_b', () => new THREE.CylinderGeometry(1.15, 1.25, 0.48, 8));
       const roofGeo = this.cachedGeo('ml_jomon_hut_r', () => new THREE.ConeGeometry(1.5, 1.85, 8));
       const baseInst = new THREE.InstancedMesh(baseGeo, this.palette.toon('ml_j_hut_base', 0x8f6642), hutCount);
       const roofInst = new THREE.InstancedMesh(roofGeo, this.palette.toon('ml_j_hut_roof', 0xc79e58), hutCount);
       let idx = 0;
       for (let i = 0; i < hutCount; i++) {
-        const p = sampleLandPos(i * 19 + 401, nearStartDist + 1.2, shoreR + 28);
+        const p = sampleFlankPos(i * 19 + 401, 40.5, 76);
         if (!p) continue;
-        const s = 1.0 + hash01(i * 3.1 + 77) * 0.45;
+        const s = 1.05 + hash01(i * 3.1 + 77) * 0.48;
         this.dummy.position.set(p.x, 0.24 * s, p.z);
         this.dummy.rotation.set(0, p.ang, 0);
         this.dummy.scale.setScalar(s);
@@ -1357,19 +1329,19 @@ export class IslandWorld {
       this.rootGroup.add(baseInst, roofInst);
       this.extraInstancedMeshes.push(baseInst, roofInst);
     } else if (id === 'edo') {
-      // 戦国・江戸：松・桜並木（120本）＋陸続きの広大な城下町（120棟）
-      placeForest(120, nearStartDist + 6, shoreR + 62, 0x3b8c4c, 0xf7b2cc, 1.28);
+      // 戦国・江戸：松・桜並木（140本）＋西・北・東の広大な城下町（135棟）
+      placeForest(140, 42.0, 95, 0x3b8c4c, 0xf7b2cc, 1.35);
 
-      const houseCount = 120;
+      const houseCount = 135;
       const wallGeo = this.cachedGeo('ml_edo_wall', () => new THREE.BoxGeometry(2.1, 1.45, 1.7));
       const roofGeo = this.cachedGeo('ml_edo_roof', () => new THREE.ConeGeometry(1.75, 0.95, 4));
       const wallInst = new THREE.InstancedMesh(wallGeo, this.palette.toon('ml_e_wall', 0xf6f1e6), houseCount);
       const roofInst = new THREE.InstancedMesh(roofGeo, this.palette.toon('ml_e_roof', 0x333c4a), houseCount);
       let idx = 0;
       for (let i = 0; i < houseCount; i++) {
-        const p = sampleLandPos(i * 17 + 501, nearStartDist + 0.8, shoreR + 34);
+        const p = sampleFlankPos(i * 17 + 501, 39.2, 82);
         if (!p) continue;
-        const s = 0.92 + hash01(i * 5.3 + 12) * 0.62;
+        const s = 0.98 + hash01(i * 5.3 + 12) * 0.65;
         const rot = p.ang + Math.PI * 0.5;
         this.dummy.position.set(p.x, 0.72 * s, p.z);
         this.dummy.rotation.set(0, rot, 0);
@@ -1390,21 +1362,21 @@ export class IslandWorld {
       this.rootGroup.add(wallInst, roofInst);
       this.extraInstancedMeshes.push(wallInst, roofInst);
     } else if (id === 'meiji') {
-      // 明治・大正：丘陵公園の並木（85本）＋赤レンガ工場・倉庫・洋館群（105棟）＋煙突（28本）
-      placeForest(85, nearStartDist + 8, shoreR + 62, 0x4f944a, 0xd8a84e, 1.32);
+      // 明治・大正：丘陵公園の並木（100本）＋赤レンガ街＆洋館群（115棟）＋煙突（28本）
+      placeForest(100, 44.0, 95, 0x4f944a, 0xd8a84e, 1.38);
 
-      const bldgCount = 105;
+      const bldgCount = 115;
       const bodyGeo = this.cachedGeo('ml_meiji_body', () => new THREE.BoxGeometry(2.6, 2.2, 2.0));
       const roofGeo = this.cachedGeo('ml_meiji_roof', () => new THREE.ConeGeometry(2.15, 0.95, 4));
       const bodyInst = new THREE.InstancedMesh(bodyGeo, this.palette.toon('ml_m_brick', 0xb85240), bldgCount);
       const roofInst = new THREE.InstancedMesh(roofGeo, this.palette.toon('ml_m_slate', 0x3b4858), bldgCount);
       let idx = 0;
       for (let i = 0; i < bldgCount; i++) {
-        const p = sampleLandPos(i * 23 + 601, nearStartDist + 1.0, shoreR + 38);
+        const p = sampleFlankPos(i * 23 + 601, 39.5, 84);
         if (!p) continue;
-        const sx = 0.95 + hash01(i * 3.9 + 15) * 0.8;
-        const sy = 0.85 + hash01(i * 6.1 + 17) * 1.05;
-        const sz = 0.9 + hash01(i * 2.7 + 19) * 0.65;
+        const sx = 1.0 + hash01(i * 3.9 + 15) * 0.8;
+        const sy = 0.9 + hash01(i * 6.1 + 17) * 1.1;
+        const sz = 0.95 + hash01(i * 2.7 + 19) * 0.65;
         const rot = p.ang + Math.PI * 0.5;
         this.dummy.position.set(p.x, 1.1 * sy, p.z);
         this.dummy.rotation.set(0, rot, 0);
@@ -1431,7 +1403,7 @@ export class IslandWorld {
       const stackInst = new THREE.InstancedMesh(stackGeo, this.palette.toon('ml_m_stack', 0x9b4436), stackCount);
       let sIdx = 0;
       for (let i = 0; i < stackCount; i++) {
-        const p = sampleLandPos(i * 29 + 701, nearStartDist + 4, shoreR + 36);
+        const p = sampleFlankPos(i * 29 + 701, 42.0, 82);
         if (!p) continue;
         this.dummy.position.set(p.x + 1.2, 2.7, p.z);
         this.dummy.rotation.set(0, 0, 0);
@@ -1444,8 +1416,8 @@ export class IslandWorld {
       this.rootGroup.add(stackInst);
       this.extraInstancedMeshes.push(stackInst);
     } else {
-      // 昭和・令和・未来：湾岸〜地平線を埋め尽くすネオ東京の超高層ビル群（135棟）＋ネオン発光トップ＋湾口ゲートタワー
-      const towerCount = 135;
+      // 令和・未来：西・北・東の3方向を囲むネオ東京の超高層ビル群（145棟）＋ネオン発光トップ＋湾口ゲートタワー
+      const towerCount = 145;
       const towerGeo = this.cachedGeo('ml_reiwa_tower', () => new THREE.BoxGeometry(3.2, 1, 3.2));
       const crownGeo = this.cachedGeo('ml_reiwa_crown', () => new THREE.BoxGeometry(3.32, 0.45, 3.32));
       const towerMat = this.palette.toon('ml_r_glass', 0xd8e8f8, 0x265a92, 0.18);
@@ -1460,10 +1432,10 @@ export class IslandWorld {
       let bIdx = 0;
 
       for (let i = 0; i < towerCount; i++) {
-        const p = sampleLandPos(i * 31 + 801, nearStartDist + 1.4, shoreR + 52);
+        const p = sampleFlankPos(i * 31 + 801, 40.0, 92);
         if (!p) continue;
-        const h = 6.5 + hash01(i * 7.1 + 29) * 25.5;
-        const w = 0.85 + hash01(i * 3.7 + 43) * 1.15;
+        const h = 7.5 + hash01(i * 7.1 + 29) * 26.5;
+        const w = 0.9 + hash01(i * 3.7 + 43) * 1.15;
         this.dummy.position.set(p.x, h * 0.5, p.z);
         this.dummy.rotation.set(0, p.ang, 0);
         this.dummy.scale.set(w, h, w);
@@ -1488,217 +1460,32 @@ export class IslandWorld {
       this.rootGroup.add(towers, crownsA, crownsB);
       this.extraInstancedMeshes.push(towers, crownsA, crownsB);
 
-      // 南東＆南西の湾口岬を彩る光る未来ゲートタワー
-      const gateGeo = this.cachedGeo('ml_reiwa_gate', () => new THREE.BoxGeometry(0.9, 14.5, 0.9));
+      // 東西湾口岬を彩る光る未来ゲートタワー
+      const gateGeo = this.cachedGeo('ml_reiwa_gate', () => new THREE.BoxGeometry(0.95, 15.0, 0.95));
       const gateMat = this.palette.toon('ml_r_gate_white', 0xf4f9ff);
-      for (const ang of [Math.PI * 0.04, -Math.PI * 1.06]) {
-        const gx = Math.cos(ang) * (shoreR + 6);
-        const gz = Math.sin(ang) * (shoreR + 6);
+      for (const [gx, gz] of [[-46, coastZ + 5], [46, coastZ + 5]] as readonly [number, number][]) {
         const pylon = new THREE.Mesh(gateGeo, gateMat);
-        pylon.position.set(gx, 7.0, gz);
+        pylon.position.set(gx, 7.2, gz);
         const tip = new THREE.Mesh(
           this.cachedGeo('ml_reiwa_gate_tip', () => new THREE.OctahedronGeometry(0.95, 0)),
           neonMatA
         );
-        tip.position.set(gx, 15.2, gz);
+        tip.position.set(gx, 15.6, gz);
         this.rootGroup.add(pylon, tip);
       }
     }
-
-    // 北部フロンティア渓谷の左右エッジ（|x| ∈ [18.8, 29.5]）に時代別の並木・城下町・赤レンガ街・超高層ビル群を連ねて渓谷景観を演出
-    this.buildNorthernValleyFraming(M, frontierSouthZ, frontierNorthZ, hash01, isBlockedByCorridor);
   }
 
-  /** 北部RPGフロンティア渓谷の左右縁を彩る時代別の沿道フレーム景観（InstancedMesh一括描画） */
-  private buildNorthernValleyFraming(
-    _M: number,
-    frontierSouthZ: number,
-    frontierNorthZ: number,
-    hash01: (seed: number) => number,
-    isBlocked: (x: number, z: number) => boolean
-  ): void {
-    const id = this.era.id;
-    const rows = 36;
-    const slots: { x: number; z: number; side: number; seed: number }[] = [];
-
-    for (let i = 0; i < rows; i++) {
-      const t = (i + 0.5) / rows;
-      const baseZ = THREE.MathUtils.lerp(frontierSouthZ - 2.5, frontierNorthZ + 1.5, t);
-      for (const side of [-1, 1]) {
-        for (let tier = 0; tier < 2; tier++) {
-          const seed = i * 17 + (side > 0 ? 73 : 19) + tier * 131;
-          const x = side * (18.4 + tier * 5.8 + hash01(seed * 1.7) * 4.2);
-          const z = baseZ + (hash01(seed * 2.3) - 0.5) * 3.2;
-          if (!isBlocked(x, z)) {
-            slots.push({ x, z, side, seed });
-          }
-        }
-      }
-    }
-    if (slots.length === 0) return;
-
-    if (id === 'jomon') {
-      const trunkGeo = this.cachedGeo('ml_tree_trunk', () => new THREE.CylinderGeometry(0.16, 0.24, 1.25, 6));
-      const crownGeo = this.cachedGeo('ml_tree_crown', () => new THREE.ConeGeometry(0.95, 2.05, 7));
-      const trunks = new THREE.InstancedMesh(trunkGeo, this.palette.toon('ml_trunk_jomon', 0x6c4328), slots.length);
-      const leavesA = new THREE.InstancedMesh(crownGeo, this.palette.toon('ml_leaf_a_jomon', 0x4bb442), slots.length);
-      const leavesB = new THREE.InstancedMesh(crownGeo, this.palette.toon('ml_leaf_b_jomon', 0x358c38), slots.length);
-      let aIdx = 0;
-      let bIdx = 0;
-      for (let i = 0; i < slots.length; i++) {
-        const sl = slots[i]!;
-        const s = 1.25 + hash01(sl.seed * 3.1) * 0.75;
-        this.dummy.position.set(sl.x, 0.62 * s, sl.z);
-        this.dummy.rotation.set(0, hash01(sl.seed * 4.7) * Math.PI * 2, 0);
-        this.dummy.scale.setScalar(s);
-        this.dummy.updateMatrix();
-        trunks.setMatrixAt(i, this.dummy.matrix);
-
-        this.dummy.position.set(sl.x, 1.88 * s, sl.z);
-        this.dummy.scale.set(s * 1.12, s * 1.25, s * 1.12);
-        this.dummy.updateMatrix();
-        if (i % 2 === 0) leavesA.setMatrixAt(aIdx++, this.dummy.matrix);
-        else leavesB.setMatrixAt(bIdx++, this.dummy.matrix);
-      }
-      leavesA.count = aIdx;
-      leavesB.count = bIdx;
-      trunks.instanceMatrix.needsUpdate = true;
-      leavesA.instanceMatrix.needsUpdate = true;
-      leavesB.instanceMatrix.needsUpdate = true;
-      this.rootGroup.add(trunks, leavesA, leavesB);
-      this.extraInstancedMeshes.push(trunks, leavesA, leavesB);
-    } else if (id === 'edo') {
-      const wallGeo = this.cachedGeo('ml_edo_wall', () => new THREE.BoxGeometry(2.1, 1.45, 1.7));
-      const roofGeo = this.cachedGeo('ml_edo_roof', () => new THREE.ConeGeometry(1.75, 0.95, 4));
-      const trunkGeo = this.cachedGeo('ml_tree_trunk', () => new THREE.CylinderGeometry(0.16, 0.24, 1.25, 6));
-      const crownGeo = this.cachedGeo('ml_tree_crown', () => new THREE.ConeGeometry(0.95, 2.05, 7));
-      const wallInst = new THREE.InstancedMesh(wallGeo, this.palette.toon('ml_e_wall', 0xf6f1e6), slots.length);
-      const roofInst = new THREE.InstancedMesh(roofGeo, this.palette.toon('ml_e_roof', 0x333c4a), slots.length);
-      const trunks = new THREE.InstancedMesh(trunkGeo, this.palette.toon('ml_trunk_edo', 0x6c4328), slots.length);
-      const leaves = new THREE.InstancedMesh(crownGeo, this.palette.toon('ml_leaf_a_edo', 0x3b8c4c), slots.length);
-      let hIdx = 0;
-      let tIdx = 0;
-      for (let i = 0; i < slots.length; i++) {
-        const sl = slots[i]!;
-        if (i % 3 === 0) {
-          const s = 1.2 + hash01(sl.seed * 3.1) * 0.5;
-          this.dummy.position.set(sl.x, 0.62 * s, sl.z);
-          this.dummy.rotation.set(0, hash01(sl.seed) * Math.PI * 2, 0);
-          this.dummy.scale.setScalar(s);
-          this.dummy.updateMatrix();
-          trunks.setMatrixAt(tIdx, this.dummy.matrix);
-          this.dummy.position.set(sl.x, 1.85 * s, sl.z);
-          this.dummy.scale.set(s * 1.1, s * 1.2, s * 1.1);
-          this.dummy.updateMatrix();
-          leaves.setMatrixAt(tIdx++, this.dummy.matrix);
-        } else {
-          const s = 1.05 + hash01(sl.seed * 2.9) * 0.55;
-          const rot = sl.side < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-          this.dummy.position.set(sl.x, 0.72 * s, sl.z);
-          this.dummy.rotation.set(0, rot, 0);
-          this.dummy.scale.setScalar(s);
-          this.dummy.updateMatrix();
-          wallInst.setMatrixAt(hIdx, this.dummy.matrix);
-          this.dummy.position.set(sl.x, 1.85 * s, sl.z);
-          this.dummy.rotation.set(0, rot + Math.PI * 0.25, 0);
-          this.dummy.updateMatrix();
-          roofInst.setMatrixAt(hIdx++, this.dummy.matrix);
-        }
-      }
-      wallInst.count = hIdx;
-      roofInst.count = hIdx;
-      trunks.count = tIdx;
-      leaves.count = tIdx;
-      wallInst.instanceMatrix.needsUpdate = true;
-      roofInst.instanceMatrix.needsUpdate = true;
-      trunks.instanceMatrix.needsUpdate = true;
-      leaves.instanceMatrix.needsUpdate = true;
-      this.rootGroup.add(wallInst, roofInst, trunks, leaves);
-      this.extraInstancedMeshes.push(wallInst, roofInst, trunks, leaves);
-    } else if (id === 'meiji') {
-      const bodyGeo = this.cachedGeo('ml_meiji_body', () => new THREE.BoxGeometry(2.6, 2.2, 2.0));
-      const roofGeo = this.cachedGeo('ml_meiji_roof', () => new THREE.ConeGeometry(2.15, 0.95, 4));
-      const bodyInst = new THREE.InstancedMesh(bodyGeo, this.palette.toon('ml_m_brick', 0xb85240), slots.length);
-      const roofInst = new THREE.InstancedMesh(roofGeo, this.palette.toon('ml_m_slate', 0x3b4858), slots.length);
-      for (let i = 0; i < slots.length; i++) {
-        const sl = slots[i]!;
-        const sx = 1.0 + hash01(sl.seed * 3.1) * 0.6;
-        const sy = 1.0 + hash01(sl.seed * 5.3) * 1.1;
-        const sz = 0.95 + hash01(sl.seed * 2.1) * 0.5;
-        const rot = sl.side < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-        this.dummy.position.set(sl.x, 1.1 * sy, sl.z);
-        this.dummy.rotation.set(0, rot, 0);
-        this.dummy.scale.set(sx, sy, sz);
-        this.dummy.updateMatrix();
-        bodyInst.setMatrixAt(i, this.dummy.matrix);
-
-        this.dummy.position.set(sl.x, 2.2 * sy + 0.45, sl.z);
-        this.dummy.rotation.set(0, rot + Math.PI * 0.25, 0);
-        this.dummy.scale.set(sx, 1, sz);
-        this.dummy.updateMatrix();
-        roofInst.setMatrixAt(i, this.dummy.matrix);
-      }
-      bodyInst.instanceMatrix.needsUpdate = true;
-      roofInst.instanceMatrix.needsUpdate = true;
-      this.rootGroup.add(bodyInst, roofInst);
-      this.extraInstancedMeshes.push(bodyInst, roofInst);
-    } else {
-      const towerGeo = this.cachedGeo('ml_reiwa_tower', () => new THREE.BoxGeometry(3.2, 1, 3.2));
-      const crownGeo = this.cachedGeo('ml_reiwa_crown', () => new THREE.BoxGeometry(3.32, 0.45, 3.32));
-      const towers = new THREE.InstancedMesh(
-        towerGeo,
-        this.palette.toon('ml_r_glass', 0xd8e8f8, 0x265a92, 0.18),
-        slots.length
-      );
-      const crownsA = new THREE.InstancedMesh(
-        crownGeo,
-        this.palette.basic('ml_r_neon_cyan', { color: 0x42f0ff }),
-        slots.length
-      );
-      const crownsB = new THREE.InstancedMesh(
-        crownGeo,
-        this.palette.basic('ml_r_neon_mag', { color: 0xff62dc }),
-        slots.length
-      );
-      let aIdx = 0;
-      let bIdx = 0;
-      for (let i = 0; i < slots.length; i++) {
-        const sl = slots[i]!;
-        const h = 8.0 + hash01(sl.seed * 6.7) * 20.0;
-        const w = 0.9 + hash01(sl.seed * 3.3) * 0.9;
-        this.dummy.position.set(sl.x, h * 0.5, sl.z);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(w, h, w);
-        this.dummy.updateMatrix();
-        towers.setMatrixAt(i, this.dummy.matrix);
-
-        this.dummy.position.set(sl.x, h + 0.15, sl.z);
-        this.dummy.scale.set(w, 1, w);
-        this.dummy.updateMatrix();
-        if (i % 2 === 0) crownsA.setMatrixAt(aIdx++, this.dummy.matrix);
-        else crownsB.setMatrixAt(bIdx++, this.dummy.matrix);
-      }
-      crownsA.count = aIdx;
-      crownsB.count = bIdx;
-      towers.instanceMatrix.needsUpdate = true;
-      crownsA.instanceMatrix.needsUpdate = true;
-      crownsB.instanceMatrix.needsUpdate = true;
-      this.rootGroup.add(towers, crownsA, crownsB);
-      this.extraInstancedMeshes.push(towers, crownsA, crownsB);
-    }
-  }
-
-  /** 外周海の霊峰富士山・有機的多峰湾岸島・水路と港湾の大型船/蒸気船/飛行船・渡り鳥を構築 */
+  /** 外周海の霊峰富士山・有機的多峰湾岸島・南側港湾の大型船/蒸気船/飛行船・渡り鳥を構築 */
   private buildDistantScenery(): void {
     const id = this.era.id;
-    const M = this.era.mapHalfExtentTiles;
 
-    // 1. 北西地平線にそびえる雪化粧の霊峰・富士山（エリア9の奥に雄大にそびえ立つ配置）
-    const fujiX = -(M + 34) * TILE_SIZE;
-    const fujiZ = -(M + 64) * TILE_SIZE;
+    // 1. 北西地平線にそびえる雪化粧の霊峰・富士山（3×3グリッド北西角 (-92, -96) に雄大に配置）
+    const fujiX = -92;
+    const fujiZ = -96;
     const fuji = new THREE.Group();
     fuji.position.set(fujiX, -0.45, fujiZ);
-    fuji.scale.setScalar(1.48);
+    fuji.scale.setScalar(1.62);
 
     const fujiFootColor =
       id === 'jomon' ? 0x3b8444 : id === 'edo' ? 0x2c4b7a : id === 'meiji' ? 0x4c4c6d : 0x263f78;
@@ -1735,14 +1522,14 @@ export class IslandWorld {
     }
     this.rootGroup.add(fuji);
 
-    // 2. 南側ハーバーベイを彩る6つの有機的・多峰湾岸島（四角いBoxGeometryを全廃）
-    const bayIslandSlots: Array<{ angle: number; distTiles: number; scale: number; rot: number }> = [
-      { angle: Math.PI * 0.24, distTiles: M + 8.5, scale: 3.4, rot: 0.4 },
-      { angle: Math.PI * 0.38, distTiles: M + 12.0, scale: 4.5, rot: -0.7 },
-      { angle: Math.PI * 0.50, distTiles: M + 9.2, scale: 3.6, rot: 1.1 },
-      { angle: Math.PI * 0.63, distTiles: M + 13.4, scale: 4.8, rot: -1.4 },
-      { angle: Math.PI * 0.76, distTiles: M + 8.8, scale: 3.3, rot: 0.8 },
-      { angle: Math.PI * 0.48, distTiles: M + 17.5, scale: 5.6, rot: 0.2 },
+    // 2. 南側ハーバーベイ（z > 35.6 の開放海域）を彩る6つの有機的・多峰湾岸島
+    const bayIslandSlots: Array<{ x: number; z: number; scale: number; rot: number }> = [
+      { x: -34, z: 58, scale: 3.6, rot: 0.4 },
+      { x: -16, z: 68, scale: 4.5, rot: -0.7 },
+      { x: 4, z: 56, scale: 3.8, rot: 1.1 },
+      { x: 24, z: 72, scale: 4.9, rot: -1.4 },
+      { x: 40, z: 59, scale: 3.5, rot: 0.8 },
+      { x: -2, z: 86, scale: 5.8, rot: 0.2 },
     ];
 
     const rockGeo = this.cachedGeo('dist_bay_rock', () => new THREE.CylinderGeometry(1.42, 1.88, 1.05, 9));
@@ -1772,9 +1559,8 @@ export class IslandWorld {
 
     for (let i = 0; i < bayIslandSlots.length; i++) {
       const slot = bayIslandSlots[i]!;
-      const rWorld = slot.distTiles * TILE_SIZE;
-      const ix = Math.cos(slot.angle) * rWorld;
-      const iz = Math.sin(slot.angle) * rWorld;
+      const ix = slot.x;
+      const iz = slot.z;
 
       const islet = new THREE.Group();
       islet.position.set(ix, -0.08, iz);
@@ -1859,9 +1645,9 @@ export class IslandWorld {
       this.rootGroup.add(islet);
     }
 
-    // 3. 水路周回船（内周3隻）＋南側ハーバーベイ往復船／令和空中クルーザー（外周3隻）
-    const craftRadiusInner = (M + 2.45) * TILE_SIZE;
-    const craftRadiusBay = (M + 6.4) * TILE_SIZE;
+    // 3. 南側ハーバーベイ往復船（z > 40 の開放海域）／令和空中クルーザー（上空周回）
+    const craftRadiusInner = GRID_3X3_COAST_Z + 12.5;
+    const craftRadiusBay = GRID_3X3_COAST_Z + 22.0;
     const craftCount = 6;
     for (let c = 0; c < craftCount; c++) {
       const g = new THREE.Group();
@@ -1915,12 +1701,12 @@ export class IslandWorld {
       const isBayShuttle = id !== 'reiwa';
       this.orbitingCrafts.push({
         group: g,
-        orbitRadius: isOuterLane ? craftRadiusBay + (c - 3) * 3.6 : craftRadiusInner + c * 1.15,
-        speed: isBayShuttle ? (isOuterLane ? 0.18 : 0.13) : 0.13 * (c % 2 === 0 ? 1 : -0.82),
+        orbitRadius: isOuterLane ? craftRadiusBay + (c - 3) * 4.2 : craftRadiusInner + c * 2.4,
+        speed: isBayShuttle ? (isOuterLane ? 0.14 : 0.11) : 0.12 * (c % 2 === 0 ? 1 : -0.82),
         phase: (c / craftCount) * Math.PI * 2,
-        baseY: id === 'reiwa' ? (isOuterLane ? 10.5 + (c - 3) * 1.5 : 7.2 + c * 1.0) : -0.26,
+        baseY: id === 'reiwa' ? (isOuterLane ? 13.5 + (c - 3) * 1.5 : 10.2 + c * 1.0) : -0.26,
         arcCenter: isBayShuttle ? Math.PI * 0.5 : undefined,
-        arcSpan: isBayShuttle ? (isOuterLane ? Math.PI * 0.24 : Math.PI * 0.34) : undefined,
+        arcSpan: isBayShuttle ? (isOuterLane ? Math.PI * 0.18 : Math.PI * 0.2) : undefined,
       });
     }
 
@@ -1935,56 +1721,30 @@ export class IslandWorld {
     }
   }
 
-  /** 全4時代の3D立体建築（門・街路灯/かがり火・アーチ橋・角櫓/ホロモニュメント） */
+  /** 全4時代の3D立体建築（エリア1四隅の明かり＋3×3外周角の時代別シンボル建築） */
   private build3DStreetArchitecture(): void {
     const id = this.era.id;
 
+    // エリア1（9×9タイル = [-4..+4]）の安全な広場4点に街灯・かがり火を配置（採取区画・道路・施設と干渉しない）
+    const cornerSpots: readonly [number, number][] = [
+      [-1.2, -3.4],
+      [3.3, -3.3],
+      [-3.3, 3.3],
+      [3.3, 3.3],
+    ];
+
     if (id === 'jomon') {
       const logMat = this.palette.toon('arch_jomon_log', 0x7b4c26);
-      const ropeMat = this.palette.toon('arch_jomon_rope', 0xe6c88a);
       const stoneMat = this.palette.toon('arch_jomon_stone', this.getRockColor());
       const coalMat = this.palette.toon('arch_jomon_coal', 0x3b2a22);
       const flameMat = this.palette.basic('arch_jomon_flame', { color: 0xff8a24 });
 
-      const pillarGeo = this.cachedGeo('jomon_gate_p', () => new THREE.CylinderGeometry(0.16, 0.22, 3.7, 8));
-      const beamGeo = this.cachedGeo('jomon_gate_b', () => new THREE.CylinderGeometry(0.14, 0.14, 3.55, 8));
-      beamGeo.rotateZ(Math.PI / 2);
-      const beadGeo = this.cachedGeo('jomon_gate_bead', () => new THREE.DodecahedronGeometry(0.18, 0));
-
-      // 北南街道の3D丸太アーチ門（導線を塞がない幅±1.42・梁高さ3.55）
-      for (const gz of [-3.4, 4.2]) {
-        const g = new THREE.Group();
-        g.position.set(0, 0, gz * TILE_SIZE);
-        for (const sx of [-1.42, 1.42]) {
-          const post = new THREE.Mesh(pillarGeo, logMat);
-          post.position.set(sx, 1.85, 0);
-          post.castShadow = true;
-          g.add(post);
-        }
-        const beam = new THREE.Mesh(beamGeo, logMat);
-        beam.position.set(0, 3.55, 0);
-        beam.castShadow = true;
-        g.add(beam);
-        for (let b = -1; b <= 1; b++) {
-          const dec = new THREE.Mesh(beadGeo, ropeMat);
-          dec.position.set(b * 0.62, 3.4, 0.08);
-          g.add(dec);
-        }
-        this.rootGroup.add(g);
-      }
-
-      // 広場四隅の3Dかがり火スタンド（揺らぐ3D炎付き）
+      // エリア1四隅の3Dかがり火スタンド（揺らぐ3D炎付き）
       const standPostGeo = this.cachedGeo('jomon_brazier_post', () => new THREE.CylinderGeometry(0.05, 0.07, 1.05, 6));
       const bowlGeo = this.cachedGeo('jomon_brazier_bowl', () => new THREE.CylinderGeometry(0.28, 0.16, 0.24, 8));
       const flameGeo = this.cachedGeo('jomon_brazier_flame', () => new THREE.ConeGeometry(0.18, 0.45, 7));
-      const brazierSpots: readonly [number, number][] = [
-        [-3.2, -2.1],
-        [1.45, -2.1],
-        [-3.2, 2.2],
-        [3.1, 2.2],
-      ];
-      for (let i = 0; i < brazierSpots.length; i++) {
-        const [gx, gz] = brazierSpots[i]!;
+      for (let i = 0; i < cornerSpots.length; i++) {
+        const [gx, gz] = cornerSpots[i]!;
         const g = new THREE.Group();
         g.position.set(gx * TILE_SIZE, 0, gz * TILE_SIZE);
         const leg = new THREE.Mesh(standPostGeo, logMat);
@@ -2000,261 +1760,117 @@ export class IslandWorld {
         this.rootGroup.add(g);
       }
 
-      // 南端滝上流の3D木橋（(-1, 5.45)）
-      const bridge = new THREE.Group();
-      bridge.position.set(-1 * TILE_SIZE, 0.05, 5.45 * TILE_SIZE);
-      const plankGeo = this.cachedGeo('jomon_bridge_plank', () => new THREE.BoxGeometry(1.75, 0.14, 0.34));
-      for (let p = -2; p <= 2; p++) {
-        const plank = new THREE.Mesh(plankGeo, logMat);
-        plank.position.set(0, 0.18 - Math.abs(p) * 0.04, p * 0.36);
-        plank.castShadow = true;
-        plank.receiveShadow = true;
-        bridge.add(plank);
-      }
-      const railGeo = this.cachedGeo('jomon_bridge_rail', () => new THREE.BoxGeometry(0.09, 0.46, 0.09));
-      for (const rx of [-0.82, 0.82]) {
-        for (const rz of [-0.65, 0.65]) {
-          const rp = new THREE.Mesh(railGeo, ropeMat);
-          rp.position.set(rx, 0.36, rz);
-          rp.castShadow = true;
-          bridge.add(rp);
-        }
-      }
-      this.rootGroup.add(bridge);
-
-      // 北辺の3D立石ストーンサークル風モニュメント（北街道 x=0 を空けて左右から見守る配置）
-      const monoGeo = this.cachedGeo('jomon_monolith', () => new THREE.CylinderGeometry(0.24, 0.45, 2.8, 6));
-      const monoXs: readonly number[] = [-2.85, -1.55, 1.55, 2.85];
+      // 3×3外周北辺（z = -40）の3D立石ストーンサークル風モニュメント
+      const monoGeo = this.cachedGeo('jomon_monolith', () => new THREE.CylinderGeometry(0.28, 0.52, 3.4, 6));
+      const monoXs: readonly number[] = [-16, -9, 9, 16];
       for (let m = 0; m < monoXs.length; m++) {
         const monolith = new THREE.Mesh(monoGeo, stoneMat);
         const isInner = m === 1 || m === 2;
-        monolith.scale.set(isInner ? 1.18 : 0.96, isInner ? 1.16 : 0.95, isInner ? 1.18 : 0.96);
-        monolith.position.set(monoXs[m]! * TILE_SIZE, isInner ? 1.55 : 1.3, -5.65 * TILE_SIZE);
+        monolith.scale.set(isInner ? 1.25 : 1.0, isInner ? 1.2 : 0.98, isInner ? 1.25 : 1.0);
+        monolith.position.set(monoXs[m]!, isInner ? 1.85 : 1.5, -40);
         monolith.rotation.set((m - 1.5) * 0.05, m * 0.8, (1.5 - m) * 0.05);
         monolith.castShadow = true;
         this.rootGroup.add(monolith);
       }
     } else if (id === 'edo') {
-      const vermilionMat = this.palette.toon('arch_edo_vermilion', 0xd6342c);
-      const darkWoodMat = this.palette.toon('arch_edo_dark', 0x3b261c);
       const plasterMat = this.palette.toon('arch_edo_wall', 0xf6f3ea);
       const roofMat = this.palette.toon('arch_edo_roof', 0x303946);
       const stoneMat = this.palette.toon('arch_edo_stone', 0x9aa4ae);
       const glowMat = this.palette.basic('arch_edo_glow', { color: 0xffd670 });
       const goldMat = this.palette.toon('arch_edo_gold', 0xffcc33);
 
-      // 3D大鳥居（北中央通り・高さ4.3m）＆冠木門（南中央通り・高さ3.8m）
-      const colGeo = this.cachedGeo('edo_torii_col', () => new THREE.CylinderGeometry(0.16, 0.22, 4.3, 10));
-      const gateColGeo = this.cachedGeo('edo_gate_col', () => new THREE.CylinderGeometry(0.15, 0.2, 3.8, 10));
-      const kasagiGeo = this.cachedGeo('edo_torii_kasagi', () => new THREE.BoxGeometry(4.6, 0.28, 0.42));
-      const nukiGeo = this.cachedGeo('edo_torii_nuki', () => new THREE.BoxGeometry(3.85, 0.18, 0.26));
-      const plaqueGeo = this.cachedGeo('edo_torii_plaque', () => new THREE.BoxGeometry(0.36, 0.5, 0.2));
-
-      const torii = new THREE.Group();
-      torii.position.set(0.5 * TILE_SIZE, 0, -3.6 * TILE_SIZE);
-      for (const sx of [-1.45, 1.45]) {
-        const col = new THREE.Mesh(colGeo, vermilionMat);
-        col.position.set(sx, 2.15, 0);
-        col.castShadow = true;
-        torii.add(col);
-      }
-      const kasagi = new THREE.Mesh(kasagiGeo, darkWoodMat);
-      kasagi.position.set(0, 4.35, 0);
-      kasagi.castShadow = true;
-      const under = new THREE.Mesh(nukiGeo, vermilionMat);
-      under.position.set(0, 4.12, 0);
-      const nuki = new THREE.Mesh(nukiGeo, vermilionMat);
-      nuki.position.set(0, 3.38, 0);
-      const plaque = new THREE.Mesh(plaqueGeo, darkWoodMat);
-      plaque.position.set(0, 3.74, 0.08);
-      torii.add(kasagi, under, nuki, plaque);
-      this.rootGroup.add(torii);
-
-      const gate = new THREE.Group();
-      gate.position.set(0.5 * TILE_SIZE, 0, 4.6 * TILE_SIZE);
-      for (const sx of [-1.42, 1.42]) {
-        const post = new THREE.Mesh(gateColGeo, darkWoodMat);
-        post.position.set(sx, 1.9, 0);
-        post.castShadow = true;
-        gate.add(post);
-      }
-      const lintel = new THREE.Mesh(kasagiGeo, roofMat);
-      lintel.position.set(0, 3.82, 0);
-      lintel.castShadow = true;
-      const ridge = new THREE.Mesh(nukiGeo, darkWoodMat);
-      ridge.position.set(0, 4.04, 0);
-      gate.add(lintel, ridge);
-      this.rootGroup.add(gate);
-
-      // 3D石灯籠（大通り脇 6基）
+      // エリア1四隅の3D石灯籠
       const lBaseGeo = this.cachedGeo('edo_lantern_base', () => new THREE.BoxGeometry(0.46, 0.24, 0.46));
       const lShaftGeo = this.cachedGeo('edo_lantern_shaft', () => new THREE.CylinderGeometry(0.11, 0.14, 0.72, 8));
       const lCoreGeo = this.cachedGeo('edo_lantern_core', () => new THREE.BoxGeometry(0.28, 0.26, 0.28));
       const lRoofGeo = this.cachedGeo('edo_lantern_roof', () => new THREE.ConeGeometry(0.42, 0.28, 4));
-      for (const gx of [-1.25, 2.25]) {
-        for (const gz of [-2.4, 1.4, 4.6]) {
-          const l = new THREE.Group();
-          l.position.set(gx * TILE_SIZE, 0, gz * TILE_SIZE);
-          const b = new THREE.Mesh(lBaseGeo, stoneMat);
-          b.position.y = 0.12;
-          const s = new THREE.Mesh(lShaftGeo, stoneMat);
-          s.position.y = 0.6;
-          s.castShadow = true;
-          const c = new THREE.Mesh(lCoreGeo, glowMat);
-          c.position.y = 1.08;
-          const r = new THREE.Mesh(lRoofGeo, stoneMat);
-          r.rotation.y = Math.PI / 4;
-          r.position.y = 1.34;
-          r.castShadow = true;
-          l.add(b, s, c, r);
-          this.rootGroup.add(l);
-        }
+      for (const [gx, gz] of cornerSpots) {
+        const l = new THREE.Group();
+        l.position.set(gx * TILE_SIZE, 0, gz * TILE_SIZE);
+        const b = new THREE.Mesh(lBaseGeo, stoneMat);
+        b.position.y = 0.12;
+        const s = new THREE.Mesh(lShaftGeo, stoneMat);
+        s.position.y = 0.6;
+        s.castShadow = true;
+        const c = new THREE.Mesh(lCoreGeo, glowMat);
+        c.position.y = 1.08;
+        const r = new THREE.Mesh(lRoofGeo, stoneMat);
+        r.rotation.y = Math.PI / 4;
+        r.position.y = 1.34;
+        r.castShadow = true;
+        l.add(b, s, c, r);
+        this.rootGroup.add(l);
       }
 
-      // 南端城下堀の3D朱塗り太鼓橋
-      const bridge = new THREE.Group();
-      bridge.position.set(-0.5 * TILE_SIZE, 0.08, 6.5 * TILE_SIZE);
-      const deckGeo = this.cachedGeo('edo_bridge_deck', () => new THREE.BoxGeometry(2.2, 0.16, 0.38));
-      for (let p = -2; p <= 2; p++) {
-        const step = new THREE.Mesh(deckGeo, darkWoodMat);
-        step.position.set(0, 0.26 - Math.abs(p) * 0.07, p * 0.36);
-        step.castShadow = true;
-        bridge.add(step);
-      }
-      const giboshiGeo = this.cachedGeo('edo_giboshi', () => new THREE.SphereGeometry(0.1, 8, 8));
-      const bPostGeo = this.cachedGeo('edo_bpost', () => new THREE.BoxGeometry(0.12, 0.65, 0.12));
-      for (const rx of [-1.05, 1.05]) {
-        for (const rz of [-0.7, 0.7]) {
-          const bp = new THREE.Mesh(bPostGeo, vermilionMat);
-          bp.position.set(rx, 0.45, rz);
-          bp.castShadow = true;
-          const gb = new THREE.Mesh(giboshiGeo, goldMat);
-          gb.position.set(rx, 0.82, rz);
-          bridge.add(bp, gb);
-        }
-      }
-      this.rootGroup.add(bridge);
-
-      // 島北西・北東外周の3D二層白壁角櫓（高さ約4.8m・2基）
-      const yaguraBaseGeo = this.cachedGeo('edo_yagura_b', () => new THREE.BoxGeometry(2.1, 1.25, 2.1));
-      const yaguraBody1Geo = this.cachedGeo('edo_yagura_w1', () => new THREE.BoxGeometry(1.65, 1.2, 1.65));
-      const yaguraRoof1Geo = this.cachedGeo('edo_yagura_r1', () => new THREE.ConeGeometry(1.62, 0.65, 4));
-      const yaguraBody2Geo = this.cachedGeo('edo_yagura_w2', () => new THREE.BoxGeometry(1.18, 0.95, 1.18));
-      const yaguraRoof2Geo = this.cachedGeo('edo_yagura_r2', () => new THREE.ConeGeometry(1.25, 0.85, 4));
-      const yaguraFinialGeo = this.cachedGeo('edo_yagura_fin', () => new THREE.ConeGeometry(0.14, 0.42, 6));
-      for (const sx of [-6.3, 6.3]) {
+      // 3×3外周北西・北東角（±41, -40）の3D二層白壁角櫓（高さ約4.8m・2基）
+      const yaguraBaseGeo = this.cachedGeo('edo_yagura_b', () => new THREE.BoxGeometry(2.4, 1.4, 2.4));
+      const yaguraBody1Geo = this.cachedGeo('edo_yagura_w1', () => new THREE.BoxGeometry(1.9, 1.35, 1.9));
+      const yaguraRoof1Geo = this.cachedGeo('edo_yagura_r1', () => new THREE.ConeGeometry(1.85, 0.72, 4));
+      const yaguraBody2Geo = this.cachedGeo('edo_yagura_w2', () => new THREE.BoxGeometry(1.35, 1.05, 1.35));
+      const yaguraRoof2Geo = this.cachedGeo('edo_yagura_r2', () => new THREE.ConeGeometry(1.42, 0.95, 4));
+      const yaguraFinialGeo = this.cachedGeo('edo_yagura_fin', () => new THREE.ConeGeometry(0.16, 0.48, 6));
+      for (const sx of [-41, 41]) {
         const yag = new THREE.Group();
-        yag.position.set(sx * TILE_SIZE, 0, -6.3 * TILE_SIZE);
+        yag.position.set(sx, 0, -40);
         const yb = new THREE.Mesh(yaguraBaseGeo, stoneMat);
-        yb.position.y = 0.62;
+        yb.position.y = 0.7;
         yb.castShadow = true;
         const yw1 = new THREE.Mesh(yaguraBody1Geo, plasterMat);
-        yw1.position.y = 1.84;
+        yw1.position.y = 2.02;
         yw1.castShadow = true;
         const yr1 = new THREE.Mesh(yaguraRoof1Geo, roofMat);
         yr1.rotation.y = Math.PI / 4;
-        yr1.position.y = 2.65;
+        yr1.position.y = 2.95;
         yr1.castShadow = true;
         const yw2 = new THREE.Mesh(yaguraBody2Geo, plasterMat);
-        yw2.position.y = 3.25;
+        yw2.position.y = 3.62;
         yw2.castShadow = true;
         const yr2 = new THREE.Mesh(yaguraRoof2Geo, roofMat);
         yr2.rotation.y = Math.PI / 4;
-        yr2.position.y = 4.1;
+        yr2.position.y = 4.55;
         yr2.castShadow = true;
         const fin = new THREE.Mesh(yaguraFinialGeo, goldMat);
-        fin.position.y = 4.65;
+        fin.position.y = 5.18;
         yag.add(yb, yw1, yr1, yw2, yr2, fin);
         this.rootGroup.add(yag);
       }
     } else if (id === 'meiji') {
       const brickMat = this.palette.toon('arch_meiji_brick', 0xb85040);
-      const stoneTrimMat = this.palette.toon('arch_meiji_trim', 0xf2ebe0);
       const ironMat = this.palette.toon('arch_meiji_iron', 0x262e3a);
       const lampMat = this.palette.basic('arch_meiji_lamp', { color: 0xffe992 });
 
-      // 3D赤レンガ凱旋アーチ門（高さ3.8m・2基）
-      const pierGeo = this.cachedGeo('meiji_arch_pier', () => new THREE.BoxGeometry(0.54, 3.8, 0.64));
-      const crownGeo = this.cachedGeo('meiji_arch_crown', () => new THREE.BoxGeometry(4.1, 0.56, 0.68));
-      const keystoneGeo = this.cachedGeo('meiji_arch_key', () => new THREE.BoxGeometry(0.62, 0.72, 0.74));
-      for (const gz of [-3.8, 5.2]) {
-        const arch = new THREE.Group();
-        arch.position.set(0.5 * TILE_SIZE, 0, gz * TILE_SIZE);
-        for (const sx of [-1.5, 1.5]) {
-          const p = new THREE.Mesh(pierGeo, brickMat);
-          p.position.set(sx, 1.9, 0);
-          p.castShadow = true;
-          arch.add(p);
-        }
-        const crown = new THREE.Mesh(crownGeo, brickMat);
-        crown.position.set(0, 3.85, 0);
-        crown.castShadow = true;
-        const cap = new THREE.Mesh(keystoneGeo, stoneTrimMat);
-        cap.position.set(0, 3.88, 0);
-        arch.add(crown, cap);
-        this.rootGroup.add(arch);
-      }
-
-      // 3D鉄製ガス街灯（大通り沿い 6基）
+      // エリア1四隅の3D鉄製ガス街灯
       const lBaseGeo = this.cachedGeo('meiji_lamp_base', () => new THREE.CylinderGeometry(0.14, 0.2, 0.36, 8));
       const lPoleGeo = this.cachedGeo('meiji_lamp_pole', () => new THREE.CylinderGeometry(0.055, 0.08, 1.9, 8));
       const lOrbGeo = this.cachedGeo('meiji_lamp_orb', () => new THREE.SphereGeometry(0.22, 10, 8));
-      for (const gx of [-1.25, 2.25]) {
-        for (const gz of [-2.4, 1.4, 5.2]) {
-          const g = new THREE.Group();
-          g.position.set(gx * TILE_SIZE, 0, gz * TILE_SIZE);
-          const lb = new THREE.Mesh(lBaseGeo, ironMat);
-          lb.position.y = 0.18;
-          const lp = new THREE.Mesh(lPoleGeo, ironMat);
-          lp.position.y = 1.2;
-          lp.castShadow = true;
-          const lo = new THREE.Mesh(lOrbGeo, lampMat);
-          lo.position.y = 2.24;
-          g.add(lb, lp, lo);
-          this.rootGroup.add(g);
-        }
+      for (const [gx, gz] of cornerSpots) {
+        const g = new THREE.Group();
+        g.position.set(gx * TILE_SIZE, 0, gz * TILE_SIZE);
+        const lb = new THREE.Mesh(lBaseGeo, ironMat);
+        lb.position.y = 0.18;
+        const lp = new THREE.Mesh(lPoleGeo, ironMat);
+        lp.position.y = 1.2;
+        lp.castShadow = true;
+        const lo = new THREE.Mesh(lOrbGeo, lampMat);
+        lo.position.y = 2.24;
+        g.add(lb, lp, lo);
+        this.rootGroup.add(g);
       }
 
-      // 南端運河の3D鉄骨トラス運河橋
-      const bridge = new THREE.Group();
-      bridge.position.set(-0.5 * TILE_SIZE, 0.08, 7.5 * TILE_SIZE);
-      const deck = new THREE.Mesh(
-        this.cachedGeo('meiji_bridge_deck', () => new THREE.BoxGeometry(2.4, 0.16, 1.85)),
-        stoneTrimMat
-      );
-      deck.position.y = 0.14;
-      deck.castShadow = true;
-      bridge.add(deck);
-      const trussBeamGeo = this.cachedGeo('meiji_truss_top', () => new THREE.BoxGeometry(0.1, 0.12, 1.75));
-      const trussPostGeo = this.cachedGeo('meiji_truss_post', () => new THREE.BoxGeometry(0.1, 0.86, 0.1));
-      for (const sx of [-1.1, 1.1]) {
-        const top = new THREE.Mesh(trussBeamGeo, ironMat);
-        top.position.set(sx, 0.96, 0);
-        top.castShadow = true;
-        bridge.add(top);
-        for (const sz of [-0.75, 0, 0.75]) {
-          const post = new THREE.Mesh(trussPostGeo, ironMat);
-          post.position.set(sx, 0.56, sz);
-          post.castShadow = true;
-          bridge.add(post);
-        }
-      }
-      this.rootGroup.add(bridge);
-
-      // 島外周の3D赤レンガ煙突タワー（高さ6.2m・鉄帯付き2基）
-      const stackGeo = this.cachedGeo('meiji_chimney_body', () => new THREE.CylinderGeometry(0.42, 0.72, 6.2, 12));
-      const rimGeo = this.cachedGeo('meiji_chimney_rim', () => new THREE.CylinderGeometry(0.52, 0.48, 0.34, 12));
-      const bandGeo = this.cachedGeo('meiji_chimney_band', () => new THREE.CylinderGeometry(0.58, 0.6, 0.16, 12));
-      for (const sx of [-7.3, 7.3]) {
+      // 3×3外周北西・北東角（±41, -40）の3D赤レンガ煙突タワー（高さ7.2m）
+      const stackGeo = this.cachedGeo('meiji_chimney_body', () => new THREE.CylinderGeometry(0.46, 0.78, 7.2, 12));
+      const rimGeo = this.cachedGeo('meiji_chimney_rim', () => new THREE.CylinderGeometry(0.56, 0.52, 0.38, 12));
+      const bandGeo = this.cachedGeo('meiji_chimney_band', () => new THREE.CylinderGeometry(0.62, 0.64, 0.18, 12));
+      for (const sx of [-41, 41]) {
         const ch = new THREE.Group();
-        ch.position.set(sx * TILE_SIZE, 0, -7.3 * TILE_SIZE);
+        ch.position.set(sx, 0, -40);
         const body = new THREE.Mesh(stackGeo, brickMat);
-        body.position.y = 3.1;
+        body.position.y = 3.6;
         body.castShadow = true;
         const band = new THREE.Mesh(bandGeo, ironMat);
-        band.position.y = 3.6;
+        band.position.y = 4.2;
         const rim = new THREE.Mesh(rimGeo, ironMat);
-        rim.position.y = 6.25;
+        rim.position.y = 7.25;
         ch.add(body, band, rim);
         this.rootGroup.add(ch);
       }
@@ -2262,95 +1878,40 @@ export class IslandWorld {
       const whiteMat = this.palette.toon('arch_reiwa_white', 0xf2f8ff);
       const darkAlloyMat = this.palette.toon('arch_reiwa_alloy', 0x263850);
       const cyanGlowMat = this.palette.basic('arch_reiwa_cyan', { color: 0x42ecff });
-      const bridgeGlassMat = this.palette.basic('arch_reiwa_glass', {
-        color: 0x5aeaff,
-        transparent: true,
-        opacity: 0.72,
-      });
 
-      // 3Dサイバー光アーチゲート（高さ4.1m・中央スマート大通り 2基）
-      const colGeo = this.cachedGeo('reiwa_gate_col', () => new THREE.BoxGeometry(0.4, 4.1, 0.4));
-      const topGeo = this.cachedGeo('reiwa_gate_top', () => new THREE.BoxGeometry(4.1, 0.32, 0.48));
-      const ringGeo = this.cachedGeo('reiwa_gate_ring', () => new THREE.TorusGeometry(0.55, 0.065, 8, 20));
-      for (const gz of [-3.8, 5.6]) {
-        const gate = new THREE.Group();
-        gate.position.set(0.5 * TILE_SIZE, 0, gz * TILE_SIZE);
-        for (const sx of [-1.52, 1.52]) {
-          const p = new THREE.Mesh(colGeo, whiteMat);
-          p.position.set(sx, 2.05, 0);
-          p.castShadow = true;
-          const strip = new THREE.Mesh(colGeo, cyanGlowMat);
-          strip.scale.set(0.35, 0.85, 1.06);
-          strip.position.set(sx, 2.05, 0);
-          gate.add(p, strip);
-        }
-        const top = new THREE.Mesh(topGeo, darkAlloyMat);
-        top.position.set(0, 4.12, 0);
-        top.castShadow = true;
-        const neon = new THREE.Mesh(topGeo, cyanGlowMat);
-        neon.scale.set(0.92, 0.32, 1.06);
-        neon.position.set(0, 4.02, 0);
-        const holo = new THREE.Mesh(ringGeo, cyanGlowMat);
-        holo.position.set(0, 4.65, 0);
-        this.ctx.spinners.push({ obj: holo, axis: 'y', speed: 1.4 });
-        gate.add(top, neon, holo);
-        this.rootGroup.add(gate);
-      }
-
-      // 3Dネオンエネルギー街灯パイロン（6基）
+      // エリア1四隅の3Dネオンエネルギー街灯パイロン
       const pyGeo = this.cachedGeo('reiwa_pylon_col', () => new THREE.CylinderGeometry(0.08, 0.14, 1.8, 8));
       const cryGeo = this.cachedGeo('reiwa_pylon_cry', () => new THREE.OctahedronGeometry(0.2, 0));
-      for (const gx of [-1.25, 2.25]) {
-        for (const gz of [-2.4, 1.5, 5.6]) {
-          const p = new THREE.Group();
-          p.position.set(gx * TILE_SIZE, 0, gz * TILE_SIZE);
-          const col = new THREE.Mesh(pyGeo, whiteMat);
-          col.position.y = 0.9;
-          col.castShadow = true;
-          const cry = new THREE.Mesh(cryGeo, cyanGlowMat);
-          cry.position.y = 2.08;
-          this.ctx.spinners.push({ obj: cry, axis: 'y', speed: 1.8 });
-          p.add(col, cry);
-          this.rootGroup.add(p);
-        }
+      for (const [gx, gz] of cornerSpots) {
+        const p = new THREE.Group();
+        p.position.set(gx * TILE_SIZE, 0, gz * TILE_SIZE);
+        const col = new THREE.Mesh(pyGeo, whiteMat);
+        col.position.y = 0.9;
+        col.castShadow = true;
+        const cry = new THREE.Mesh(cryGeo, cyanGlowMat);
+        cry.position.y = 2.08;
+        this.ctx.spinners.push({ obj: cry, axis: 'y', speed: 1.8 });
+        p.add(col, cry);
+        this.rootGroup.add(p);
       }
 
-      // 南端LED運河の3D光るガラス・スカイブリッジ
-      const sBridge = new THREE.Group();
-      sBridge.position.set(-0.5 * TILE_SIZE, 0.1, 8.4 * TILE_SIZE);
-      const sDeck = new THREE.Mesh(
-        this.cachedGeo('reiwa_bridge_deck', () => new THREE.BoxGeometry(2.5, 0.14, 1.85)),
-        whiteMat
-      );
-      sDeck.position.y = 0.15;
-      sDeck.castShadow = true;
-      const archGeo = this.cachedGeo('reiwa_bridge_arch', () => new THREE.TorusGeometry(0.95, 0.06, 8, 20, Math.PI));
-      for (const sx of [-1.18, 1.18]) {
-        const arc = new THREE.Mesh(archGeo, bridgeGlassMat);
-        arc.rotation.y = Math.PI / 2;
-        arc.position.set(sx, 0.2, 0);
-        sBridge.add(arc);
-      }
-      sBridge.add(sDeck);
-      this.rootGroup.add(sBridge);
-
-      // 3D浮遊クリスタル・ホログラム・モニュメント（高さ5.5m級・2基）
-      const basePillarGeo = this.cachedGeo('reiwa_holo_base', () => new THREE.CylinderGeometry(0.55, 0.85, 2.6, 8));
-      const holoGeo = this.cachedGeo('reiwa_holo_oct', () => new THREE.OctahedronGeometry(0.95, 0));
-      const haloGeo = this.cachedGeo('reiwa_holo_halo', () => new THREE.TorusGeometry(1.35, 0.06, 8, 24));
-      for (const sx of [-8.2, 8.2]) {
+      // 3×3外周北西・北東角（±41, -40）の3D浮遊クリスタル・ホログラム・モニュメント
+      const basePillarGeo = this.cachedGeo('reiwa_holo_base', () => new THREE.CylinderGeometry(0.65, 0.95, 2.8, 8));
+      const holoGeo = this.cachedGeo('reiwa_holo_oct', () => new THREE.OctahedronGeometry(1.1, 0));
+      const haloGeo = this.cachedGeo('reiwa_holo_halo', () => new THREE.TorusGeometry(1.55, 0.07, 8, 24));
+      for (const sx of [-41, 41]) {
         const hm = new THREE.Group();
-        hm.position.set(sx * TILE_SIZE, 0, -8.2 * TILE_SIZE);
+        hm.position.set(sx, 0, -40);
         const base = new THREE.Mesh(basePillarGeo, darkAlloyMat);
-        base.position.y = 1.3;
+        base.position.y = 1.4;
         base.castShadow = true;
         const oct = new THREE.Mesh(holoGeo, cyanGlowMat);
-        oct.position.y = 4.2;
+        oct.position.y = 4.6;
         const ringA = new THREE.Mesh(haloGeo, whiteMat);
-        ringA.position.y = 4.2;
+        ringA.position.y = 4.6;
         ringA.rotation.x = Math.PI / 3;
         const ringB = new THREE.Mesh(haloGeo, cyanGlowMat);
-        ringB.position.y = 4.2;
+        ringB.position.y = 4.6;
         ringB.rotation.z = Math.PI / 3;
         this.ctx.spinners.push(
           { obj: oct, axis: 'y', speed: 1.2 },
@@ -2365,17 +1926,18 @@ export class IslandWorld {
 
   /**
    * 時代別の巨大シンボル・メガモニュメント（高さ 9m〜17m 級）
-   * - 北西外周の岩盤バスティオン上に構築し、全拡張パッドや鉄道軌道と絶対に干渉しない
+   * - 3×3グリッド北西角の外側（bx = -46, bz = -46）へ雄大に配置し、全9エリアと干渉しない
    */
   private buildEraMegaMonuments(): void {
     const id = this.era.id;
-    const M = this.era.mapHalfExtentTiles;
     const rockMat = this.palette.toon('mega_rock', this.getRockColor());
     const soilMat = this.palette.toon('mega_soil', this.era.cliffSoilColor);
+    const bx = -46;
+    const bz = -46;
+    const neBx = 46;
+    const neBz = -46;
 
     if (id === 'jomon') {
-      const bx = -(M + 5.8) * TILE_SIZE;
-      const bz = -(M + 2.2) * TILE_SIZE;
       const g = new THREE.Group();
       g.position.set(bx, 0, bz);
 
@@ -2468,9 +2030,9 @@ export class IslandWorld {
       g.add(cedar);
       this.rootGroup.add(g);
 
-      // 北東側にも高台岩山とミニ滝シンボルを配置（フロンティア渓谷の右丘陵へ配置）
+      // 北東角（+46, -46）にも高台岩山とミニ滝シンボルを配置
       const neRidge = new THREE.Group();
-      neRidge.position.set((M + 5.2) * TILE_SIZE, 0, -(M + 2.2) * TILE_SIZE);
+      neRidge.position.set(neBx, 0, neBz);
       const neCliff = new THREE.Mesh(
         this.cachedGeo('mega_ne_cliff', () => new THREE.CylinderGeometry(2.2, 3.4, 4.6, 7)),
         rockMat
@@ -2485,8 +2047,6 @@ export class IslandWorld {
       neRidge.add(neCliff, neStream);
       this.rootGroup.add(neRidge);
     } else if (id === 'edo') {
-      const bx = -(M + 5.8) * TILE_SIZE;
-      const bz = -(M + 2.2) * TILE_SIZE;
       const g = new THREE.Group();
       g.position.set(bx, 0, bz);
 
@@ -2577,8 +2137,6 @@ export class IslandWorld {
       }
       this.rootGroup.add(g);
     } else if (id === 'meiji') {
-      const bx = -(M + 5.8) * TILE_SIZE;
-      const bz = -(M + 2.2) * TILE_SIZE;
       const g = new THREE.Group();
       g.position.set(bx, 0, bz);
 
@@ -2661,9 +2219,9 @@ export class IslandWorld {
       }
       this.rootGroup.add(g);
 
-      // 北東産業バスティオンに巨大な双子10m赤レンガ煙突（フロンティア渓谷右丘陵へ配置）
+      // 北東角（+46, -46）に巨大な双子10m赤レンガ煙突を配置
       const neInd = new THREE.Group();
-      neInd.position.set((M + 5.2) * TILE_SIZE, 0, -(M + 2.2) * TILE_SIZE);
+      neInd.position.set(neBx, 0, neBz);
       const indBase = new THREE.Mesh(
         this.cachedGeo('mega_meiji_ind_b', () => new THREE.BoxGeometry(5.2, 1.8, 4.4)),
         soilMat
@@ -2679,9 +2237,7 @@ export class IslandWorld {
       }
       this.rootGroup.add(neInd);
     } else {
-      // 令和：新幹線高架の北側・西丘陵（x = -(M + 5.8) * TILE_SIZE）にそびえる 17m ネオ・スカイツリー＆超高層ツインタワー
-      const bx = -(M + 5.8) * TILE_SIZE;
-      const bz = -(M + 3.4) * TILE_SIZE;
+      // 令和：3×3グリッド北西角の外側（-46, -46）にそびえる 17m ネオ・スカイツリー＆超高層ツインタワー
       const g = new THREE.Group();
       g.position.set(bx, 0, bz);
 
@@ -2773,25 +2329,23 @@ export class IslandWorld {
     }
   }
 
-  /** 南海岸線の護岸岩塊と港湾内の立体3D岩礁を構築（陸続き化に伴い浮島裏側岩盤・スラスターを撤廃） */
+  /** 3×3南海岸線（z = 35.6）の護岸岩塊と南港湾内の立体3D岩礁を構築 */
   private buildFloatingIslandUnderbelly(): void {
     const id = this.era.id;
-    const M = this.era.mapHalfExtentTiles;
-    const coastZ = (M + 0.55) * TILE_SIZE;
+    const coastZ = GRID_3X3_COAST_Z;
 
-    // 1. 南側港湾に突き出す立体3D岩礁（14基）
+    // 1. 南側ハーバーベイ（z > 40）に点在する立体3D岩礁（16基）
     const reefGeo = this.cachedGeo('sea_reef_cone', () => new THREE.CylinderGeometry(0.45, 1.35, 2.2, 6));
     const reefMat = this.palette.toon(`sea_reef_${id}`, id === 'reiwa' ? 0x94b8dc : this.getRockColor());
-    const reefCount = 14;
+    const reefCount = 16;
     const reefInst = new THREE.InstancedMesh(reefGeo, reefMat, reefCount);
-    const rDist = (M + 2.35) * TILE_SIZE;
     for (let i = 0; i < reefCount; i++) {
-      const t = i / (reefCount - 1);
-      const theta = THREE.MathUtils.lerp(Math.PI * 0.16, Math.PI * 0.84, t) + ((i % 2) - 0.5) * 0.06;
-      const dist = rDist + (i % 3) * 2.4;
-      this.dummy.position.set(Math.cos(theta) * dist, -0.35, Math.sin(theta) * dist);
+      const u = (i / (reefCount - 1)) * 2 - 1;
+      const rx = u * 39 + Math.sin(i * 3.1) * 2.5;
+      const rz = coastZ + 5.5 + (i % 4) * 3.8 + Math.abs(u) * 3.2;
+      this.dummy.position.set(rx, -0.35, rz);
       this.dummy.rotation.set(0.06 * ((i % 3) - 1), i * 1.1, 0);
-      this.dummy.scale.setScalar(0.95 + (i % 4) * 0.28);
+      this.dummy.scale.setScalar(1.0 + (i % 4) * 0.3);
       this.dummy.updateMatrix();
       reefInst.setMatrixAt(i, this.dummy.matrix);
     }
@@ -2799,21 +2353,21 @@ export class IslandWorld {
     this.rootGroup.add(reefInst);
     this.extraInstancedMeshes.push(reefInst);
 
-    // 2. 南海岸線（＋左右の岬付け根）に沿った自然な海岸岩棚・護岸岩塊
+    // 2. 南海岸線（z = 35.6、エリア7/8/9のすぐ南）に沿った自然な海岸岩棚・護岸岩塊
     const shelfGeo = this.cachedGeo('island_edge_shelf', () => new THREE.CylinderGeometry(0.95, 1.25, 0.72, 7));
     const shelfMat = this.palette.toon(`island_edge_shelf_${id}`, id === 'reiwa' ? 0xc2d8ee : this.getRockColor());
-    const shelfCount = 24;
+    const shelfCount = 30;
     const shelfInst = new THREE.InstancedMesh(shelfGeo, shelfMat, shelfCount);
-    const spanX = (M + 6.5) * TILE_SIZE;
+    const spanX = 46;
     for (let i = 0; i < shelfCount; i++) {
       const u = (i / (shelfCount - 1)) * 2 - 1;
       const sx = u * spanX;
-      const capeOffset = Math.abs(sx) > (M + 2.1) * TILE_SIZE ? (Math.abs(sx) - (M + 2.1) * TILE_SIZE) * 0.12 : 0;
-      const jitter = Math.sin(i * 4.7) * 0.55;
-      const sz = coastZ + capeOffset + jitter;
+      const capeOffset = Math.abs(sx) > GRID_3X3_HALF_EXTENT ? (Math.abs(sx) - GRID_3X3_HALF_EXTENT) * 0.25 : 0;
+      const jitter = Math.sin(i * 4.7) * 0.45;
+      const sz = coastZ + 0.35 + capeOffset + jitter;
       this.dummy.position.set(sx, -0.44, sz);
       this.dummy.rotation.set(0, i * 0.9, 0);
-      this.dummy.scale.set(1.45 + (i % 3) * 0.35, 1.0, 1.25 + ((i + 1) % 3) * 0.3);
+      this.dummy.scale.set(1.6 + (i % 3) * 0.35, 1.0, 1.3 + ((i + 1) % 3) * 0.3);
       this.dummy.updateMatrix();
       shelfInst.setMatrixAt(i, this.dummy.matrix);
     }
@@ -2843,7 +2397,7 @@ export class IslandWorld {
     const inst = new THREE.InstancedMesh(geo, mat, count);
     inst.frustumCulled = false;
 
-    const span = this.era.mapHalfExtentTiles * TILE_SIZE * 0.92;
+    const span = GRID_3X3_HALF_EXTENT * 0.85;
     for (let i = 0; i < count; i++) {
       const rx = (Math.sin(i * 12.9898) * 43758.5453) % 1;
       const rz = (Math.sin(i * 78.233) * 43758.5453) % 1;
@@ -2919,11 +2473,11 @@ export class IslandWorld {
     }
 
     if (this.birdFlockMesh) {
-      const rBase = (this.era.mapHalfExtentTiles + 2.5) * TILE_SIZE;
+      const rBase = 26.0;
       for (let b = 0; b < BIRD_COUNT; b++) {
-        const theta = elapsedSec * 0.24 + (b / BIRD_COUNT) * Math.PI * 2;
-        const r = rBase + Math.sin(b * 2.1 + elapsedSec * 0.5) * 2.2;
-        const y = 4.2 + Math.sin(elapsedSec * 1.8 + b) * 0.45;
+        const theta = elapsedSec * 0.2 + (b / BIRD_COUNT) * Math.PI * 2;
+        const r = rBase + Math.sin(b * 2.1 + elapsedSec * 0.5) * 3.2;
+        const y = 5.4 + Math.sin(elapsedSec * 1.8 + b) * 0.45;
         this.dummy.position.set(Math.cos(theta) * r, y, Math.sin(theta) * r);
         this.dummy.rotation.set(0, -theta, Math.sin(elapsedSec * 7.5 + b) * 0.35);
         this.dummy.scale.setScalar(1.0);

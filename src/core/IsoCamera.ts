@@ -86,9 +86,9 @@ export class IsoCameraController {
     this.territoryZoomFactor = THREE.MathUtils.clamp(1.0 - countPenalty - radiusPenalty, 0.66, 1.0);
   }
 
-  /** 時代ごとの全景モード（鳥瞰パノラマ）ズーム倍率を設定 */
+  /** 時代ごとの全景モード（鳥瞰パノラマ）ズーム倍率を設定（3×3グリッド ±35.1m を一望） */
   public setOverviewZoomForEra(mapHalfExtentTiles: number): void {
-    this.overviewZoom = THREE.MathUtils.clamp(2.45 / Math.max(5.5, mapHalfExtentTiles), 0.24, 0.38);
+    this.overviewZoom = THREE.MathUtils.clamp(2.85 / Math.max(13.5, mapHalfExtentTiles), 0.18, 0.26);
   }
 
   /** 鳥瞰全景モードを切り替え */

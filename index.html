@@ -259,14 +259,30 @@
           </header>
 
           <div class="era-warp-scroll">
+            <section class="warp-section" aria-label="現在の時代の3×3冒険マップ">
+              <div class="warp-section-head-row">
+                <h3 id="warp-current-era-title" class="warp-section-heading">🧭 現在の時代 3×3 冒険マップ</h3>
+                <span class="warp-grid-legend" aria-hidden="true">北↑ ・ タップで移動</span>
+              </div>
+              <div id="era-area-list" class="era-area-list">
+                <div
+                  id="era-warp-area-list"
+                  class="era-warp-area-grid"
+                  role="grid"
+                  aria-label="3×3 エリアマップ"
+                ></div>
+                <div
+                  id="era-active-incident-card"
+                  class="era-active-incident-card"
+                  aria-live="polite"
+                  hidden
+                ></div>
+              </div>
+            </section>
+
             <section class="warp-section" aria-label="時代ワープ">
               <h3 class="warp-section-heading">⏳ 時代ワープ（各時代9エリア制覇で次時代を解放）</h3>
               <div id="era-warp-card-list" class="era-warp-card-list"></div>
-            </section>
-
-            <section class="warp-section" aria-label="現在の時代の9エリアマップ">
-              <h3 id="warp-current-era-title" class="warp-section-heading">🧭 現在の時代 9エリア冒険マップ</h3>
-              <div id="era-area-list" class="era-area-list"></div>
             </section>
           </div>
         </div>

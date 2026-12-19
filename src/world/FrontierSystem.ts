@@ -1,10 +1,10 @@
 import * as THREE from 'three';
+import type { AssetManager } from '../core/AssetManager';
 import type { ToonMaterialPalette } from '../core/ToonMaterials';
-import { TILE_SIZE } from '../data/eras';
 import {
   FRONTIER_AREA_COUNT,
-  FRONTIER_ZONE_DEPTH_TILES,
-  FRONTIER_ZONE_WIDTH_TILES,
+  FRONTIER_CELL_WORLD_SIZE,
+  FRONTIER_SPIRAL_COORDS,
   frontierLocalToWorld,
   getFrontierZoneGridBounds,
   getFrontierZonesForEra,
@@ -18,15 +18,21 @@ import type {
   FrontierAreaIndex,
   FrontierBuffKind,
   FrontierChestDef,
+  FrontierGateEdge,
   FrontierGateStyle,
+  FrontierGridCoord,
   FrontierNodeDef,
   FrontierNodeKind,
+  FrontierProcessorDef,
+  FrontierProcessorStyle,
   FrontierSaveState,
   FrontierShrineDef,
   FrontierZoneConfig,
   ItemId,
   MaterialCostItem,
 } from '../types/game';
+import { MultiItemInstancedPool } from './ItemStackRenderer';
+import { ProcessorStation, type ProcessorVisualKind } from './ProcessorStation';
 
 /** 発動中の祠バフ情報 */
 export interface FrontierActiveBuffInfo {
@@ -47,12 +53,15 @@ export interface FrontierRequirementSnapshot {
   sourceAreaHint?: string;
 }
 
-/** 各エリアの進行状態要約（時代ワープ＆9エリアマップ画面用） */
+/** 各エリアの進行状態要約（時代ワープ＆3×3オーバーワールドマップ画面用） */
 export interface FrontierAreaStatusSnapshot {
   zoneId: string;
   zoneIndex: FrontierAreaIndex;
+  gridCol: FrontierGridCoord;
+  gridRow: FrontierGridCoord;
   name: string;
   subtitle: string;
+  specialtySummary: string;
   incidentTitle: string;
   incidentSummary: string;
   signatureResource: ItemId;
@@ -123,7 +132,7 @@ export interface FrontierMissionTargetPos {
   zoneIndex: FrontierAreaIndex;
 }
 
-/** 採取可能な高価値フロンティアノード検索結果 */
+/** 採取可能な特産リソースノード検索結果 */
 export interface FrontierHarvestableNodeHit {
   nodeId: string;
   zoneId: string;
@@ -135,7 +144,7 @@ export interface FrontierHarvestableNodeHit {
   distance: number;
 }
 
-/** フロンティアノード採取完了時のドロップ結果 */
+/** 特産リソースノード採取完了時のドロップ結果 */
 export interface FrontierHarvestResult {
   nodeId: string;
   itemId: ItemId;
@@ -177,8 +186,11 @@ interface ResourceNodeRuntime {
   def: FrontierNodeDef;
   zoneId: string;
   zoneIndex: FrontierAreaIndex;
+  homeX: number;
+  homeZ: number;
   worldX: number;
   worldZ: number;
+  isWanderingBoar: boolean;
   ready: boolean;
   cooldownSec: number;
   maxCooldownSec: number;
@@ -216,6 +228,8 @@ interface GateRuntime {
   pillarMat: THREE.MeshBasicMaterial;
   pillarTimer: number;
   padGroup: THREE.Group;
+  padWorldX: number;
+  padWorldZ: number;
   padRingMesh: THREE.Mesh;
   padProgressMesh: THREE.Mesh;
   badgeCanvas: HTMLCanvasElement;
@@ -224,6 +238,15 @@ interface GateRuntime {
   openProgress: number;
   stargateSpinner?: THREE.Object3D;
   secondarySpinner?: THREE.Object3D;
+}
+
+interface ShortcutFenceRuntime {
+  areaA: FrontierAreaIndex;
+  areaB: FrontierAreaIndex;
+  doorwayGroup: THREE.Group;
+  worldX: number;
+  worldZ: number;
+  opened: boolean;
 }
 
 interface ZoneRuntime {
@@ -252,6 +275,7 @@ interface ZoneRuntime {
   chests: ChestRuntime[];
   nodes: ResourceNodeRuntime[];
   shrine: ShrineRuntime;
+  processorStation: ProcessorStation | null;
   landmarkSpinner?: THREE.Object3D;
 }
 
@@ -267,17 +291,70 @@ interface BurstParticle {
   scale: number;
 }
 
-const NODE_RESPAWN_COOLDOWN_SEC = 7.5;
+const NODE_RESPAWN_COOLDOWN_SEC = 7.0;
 const DEFAULT_VILLAGER_RADIUS = 2.6;
 const DEFAULT_CHEST_RADIUS = 2.15;
 const DEFAULT_SHRINE_RADIUS = 2.0;
-const GATE_PAD_LOCAL_Z = 1.85;
+const GATE_PAD_INWARD_OFFSET = 2.15;
 const BURST_POOL_SIZE = 56;
+const CELL_HALF_WORLD = FRONTIER_CELL_WORLD_SIZE * 0.5; // 11.7m
+const WALKABLE_SEAM_EPS = 0.08;
+
+/** 3×3内部共有境界の12本（6本の東西境界 + 6本の南北境界） */
+interface InternalBorderDef {
+  areaA: FrontierAreaIndex;
+  areaB: FrontierAreaIndex;
+  worldX: number;
+  worldZ: number;
+  /** 境界線が伸びる向き: 'ns'=南北に伸びる(rotY=PI/2), 'ew'=東西に伸びる(rotY=0) */
+  rotY: number;
+  hasGate: boolean;
+}
+
+/** FrontierProcessorStyle → ProcessorStation の3D外観種別変換 */
+function mapProcessorStyle(style: FrontierProcessorStyle): ProcessorVisualKind {
+  switch (style) {
+    case 'campfire':
+      return 'campfire';
+    case 'sawmill':
+      return 'sawmill';
+    case 'forge':
+      return 'blacksmith';
+    case 'kiln':
+      return 'kiln';
+    case 'mill':
+      return 'silk_factory';
+    case 'furnace':
+      return 'blast_furnace';
+    case 'semicon':
+      return 'semicon_fab';
+    case 'robot':
+      return 'robot_line';
+  }
+}
+
+/** ゲート辺の向きから「現エリア内側」へ向かうオフセットベクトルを返す */
+function getGateInwardOffset(gateEdge: FrontierGateEdge): { dx: number; dz: number } {
+  switch (gateEdge) {
+    case 'east':
+      return { dx: -GATE_PAD_INWARD_OFFSET, dz: 0 };
+    case 'west':
+      return { dx: GATE_PAD_INWARD_OFFSET, dz: 0 };
+    case 'north':
+      return { dx: 0, dz: GATE_PAD_INWARD_OFFSET };
+    case 'south':
+      return { dx: 0, dz: -GATE_PAD_INWARD_OFFSET };
+    case 'altar':
+      return { dx: 0, dz: 2.3 };
+  }
+}
 
 /**
- * 9エリア制・北進RPGフロンティア開拓システム
- * - エリア1（拠点ビレッジの村人＋北門）＋エリア2〜9（北進フロンティア8区画＋最奥・時代ワープ祭壇）を管理
- * - 全8北進区画の地面・街道・縁石・境界帯・敷石・灯籠を InstancedMesh 一括バッチ描画し、モバイル60fpsを維持
+ * 3×3グリッド・9エリア単一特化オーバーワールド開拓システム
+ * - 中央エリア1(0,0)から反時計回りの渦巻き順に全9エリア（各9×9タイル＝23.4m×23.4m、全体±35.1m）を開拓
+ * - エリア2..9の地面・十字街道・中央広場・四隅灯籠・内部境界柵を InstancedMesh で一括バッチ描画（60fps維持）
+ * - 隣接する解放済みエリア同士の共有境界柵は自動で開放され、ショートカットとしてシームレスに往来可能
+ * - 加工エリアには実稼働する 3D ProcessorStation と MultiItemInstancedPool を内蔵
  * - 毎フレームの new 割り当てを排除（ゼロGC）、時代進化時は dispose() で全GPUリソースを100%破棄
  */
 export class FrontierSystem {
@@ -285,9 +362,14 @@ export class FrontierSystem {
   public readonly era: EraConfig;
 
   private readonly palette: ToonMaterialPalette;
+  private readonly assetManager?: AssetManager;
+  private readonly itemPool: MultiItemInstancedPool;
   private readonly zones: ZoneRuntime[] = [];
   private readonly zoneById = new Map<string, ZoneRuntime>();
   private readonly nodeById = new Map<string, ResourceNodeRuntime>();
+  private readonly shortcutFences: ShortcutFenceRuntime[] = [];
+  private readonly activeProcessorsScratch: ProcessorStation[] = [];
+  private processSpeedMult = 1;
 
   private readonly geoCache = new Map<string, THREE.BufferGeometry>();
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
@@ -297,9 +379,6 @@ export class FrontierSystem {
 
   /** エリア2..9の地面スラブ一括 InstancedMesh（エリア到達時に instanceColor を滑らかに明転） */
   private groundInstMesh: THREE.InstancedMesh | null = null;
-
-  private readonly approachSouthZ: number;
-  private readonly gate1WorldZ: number;
 
   private readonly burstMesh: THREE.InstancedMesh;
   private readonly burstPool: BurstParticle[] = [];
@@ -316,19 +395,16 @@ export class FrontierSystem {
   /** 他時代の進行・解放済み時代一覧を消さずにセーブへマージするための保持データ */
   private preservedSaveState: FrontierSaveState = {};
 
-  constructor(era: EraConfig, palette: ToonMaterialPalette) {
+  constructor(era: EraConfig, palette: ToonMaterialPalette, assetManager?: AssetManager) {
     this.era = era;
     this.palette = palette;
+    this.assetManager = assetManager;
 
-    const M = era.mapHalfExtentTiles;
-    this.approachSouthZ = -(M + 0.5) * TILE_SIZE;
-    const area1Bounds = getFrontierZoneGridBounds(era, 1);
-    this.gate1WorldZ = area1Bounds.gateWorldZ;
+    // 加工ステーションの入出力スタック描画用アイテムプール（全エリア共有・ゼロGC）
+    this.itemPool = new MultiItemInstancedPool(palette, 64, era.cargoColor, true);
+    this.rootGroup.add(this.itemPool.group);
 
-    // 1. 拠点北端から第1関所へ直結するアプローチ街道（常に歩行可能）
-    this.buildApproachRoad();
-
-    // 2. 時代固有の全9エリアを構築（エリア1=拠点ビレッジ、エリア2..9=北進フロンティア8区画）
+    // 1. 時代固有の全9エリアを構築（エリア1=中央拠点(0,0)、エリア2..9=周囲8マス）
     const zoneConfigs = getFrontierZonesForEra(era.id);
     for (let i = 0; i < zoneConfigs.length; i++) {
       const cfg = zoneConfigs[i];
@@ -340,8 +416,11 @@ export class FrontierSystem {
       this.zoneById.set(cfg.id, runtime);
     }
 
-    // 3. エリア2..9の地面・中央街道・縁石・境界リボン・敷石・沿道灯籠をすべて InstancedMesh 一括生成
-    this.buildBatchedFrontierTerrainAndDecor();
+    // 2. エリア2..9の地面スラブ・十字路・中央広場・四隅灯籠を InstancedMesh 一括生成
+    this.buildBatched3x3TerrainAndDecor();
+
+    // 3. 3×3内部の12共有境界柵（ゲート両脇の固定柵＋両側解放で開くショートカット扉柵）を構築
+    this.buildInternalBorderFences();
 
     // 4. 解放・宝箱・採取・祠用のゼロGCバーストパーティクルプール
     const burstGeo = this.cachedGeo('fr_burst_oct', () => new THREE.OctahedronGeometry(0.16, 0));
@@ -381,90 +460,41 @@ export class FrontierSystem {
     return tex;
   }
 
-  /** 拠点北端から第1関所へ続く連絡街道（ゲーム開始直後からそのまま北へ歩ける） */
-  private buildApproachRoad(): void {
-    const southEdgeZ = this.approachSouthZ + 0.45;
-    const northEdgeZ = this.gate1WorldZ - 0.35;
-    const len = Math.max(2.2, southEdgeZ - northEdgeZ);
-    const centerZ = (southEdgeZ + northEdgeZ) * 0.5;
-
-    const roadMat = this.palette.toon(`fr_approach_road_${this.era.id}`, this.era.roadColor);
-    const curbColor = this.era.id === 'reiwa' ? 0x4ceeff : 0xf4e4be;
-    const curbMat =
-      this.era.id === 'reiwa'
-        ? this.palette.basic('fr_approach_curb_reiwa', { color: curbColor })
-        : this.palette.toon(`fr_approach_curb_${this.era.id}`, curbColor);
-
-    const roadGeo = this.cachedGeo('fr_approach_slab', () => new THREE.BoxGeometry(3.8, 0.02, len));
-    const roadMesh = new THREE.Mesh(roadGeo, roadMat);
-    roadMesh.position.set(0, 0.017, centerZ);
-    roadMesh.receiveShadow = true;
-    this.rootGroup.add(roadMesh);
-
-    const curbGeo = this.cachedGeo('fr_approach_curb', () => new THREE.BoxGeometry(0.22, 0.04, len));
-    for (const sx of [-1.95, 1.95]) {
-      const curb = new THREE.Mesh(curbGeo, curbMat);
-      curb.position.set(sx, 0.022, centerZ);
-      this.rootGroup.add(curb);
-    }
-
-    // 街道上に北進誘導の矢印ステップを薄く配置
-    const stepGeo = this.cachedGeo('fr_approach_step', () => new THREE.BoxGeometry(1.4, 0.014, 0.34));
-    const stepMat = this.palette.basic(`fr_approach_step_${this.era.id}`, {
-      color: this.era.id === 'reiwa' ? 0x56f4ff : 0xfff0b8,
-      transparent: true,
-      opacity: 0.62,
-    });
-    const stepCount = Math.max(2, Math.floor(len / 1.15));
-    const stepInst = new THREE.InstancedMesh(stepGeo, stepMat, stepCount);
-    for (let i = 0; i < stepCount; i++) {
-      const z = THREE.MathUtils.lerp(southEdgeZ - 0.55, this.gate1WorldZ + 0.95, i / Math.max(1, stepCount - 1));
-      this.dummy.position.set(0, 0.029, z);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      stepInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    stepInst.instanceMatrix.needsUpdate = true;
-    this.rootGroup.add(stepInst);
-    this.ownedInstancedMeshes.push(stepInst);
-  }
-
-  /** 1つのエリア（村人NPC・3D関所ゲート・ランドマーク・宝箱・採取ノード・バフ祠・封印ミスト）を構築 */
+  /** 1つのエリア（村人NPC・3D関所ゲート・加工機・ランドマーク・宝箱・採取ノード・バフ祠・封印ミスト）を構築 */
   private buildZone(
     config: FrontierZoneConfig,
     bounds: FrontierZoneGridBounds,
     groundInstanceIndex: number
   ): ZoneRuntime {
     const isBaseCamp = config.zoneIndex === 1;
-    const zoneW = FRONTIER_ZONE_WIDTH_TILES * TILE_SIZE;
-    const zoneD = FRONTIER_ZONE_DEPTH_TILES * TILE_SIZE;
+    const isAltarArea = config.zoneIndex === FRONTIER_AREA_COUNT;
+    const cellSize = FRONTIER_CELL_WORLD_SIZE;
 
     const brightGroundColor = new THREE.Color(config.groundColor);
     const dimmedGroundColor = brightGroundColor
       .clone()
       .multiplyScalar(0.68)
-      .lerp(new THREE.Color(0x52647a), 0.25);
+      .lerp(new THREE.Color(0x52647a), 0.28);
 
-    // 1. エリア2..9用の未到達封印ミスト（エリア解放で滑らかに消滅）
+    // 1. エリア2..9用の未到達ソフトフォグ・ミスト（エリア解放で滑らかに消滅）
     let mistMesh: THREE.Mesh | null = null;
     let mistMat: THREE.MeshBasicMaterial | null = null;
     if (!isBaseCamp) {
-      const mistGeo = this.cachedGeo('fr_zone_mist', () => {
-        const g = new THREE.PlaneGeometry(zoneW * 0.98, zoneD * 0.94);
+      const mistGeo = this.cachedGeo('fr_zone_mist_3x3', () => {
+        const g = new THREE.PlaneGeometry(cellSize * 0.985, cellSize * 0.985);
         g.rotateX(-Math.PI / 2);
         return g;
       });
       mistMat = this.trackMat(
         new THREE.MeshBasicMaterial({
-          color: this.era.id === 'reiwa' ? 0x6ce8ff : 0xd8ecff,
+          color: this.era.id === 'reiwa' ? 0x6ce8ff : 0xdceeff,
           transparent: true,
-          opacity: 0.28,
+          opacity: 0.26,
           depthWrite: false,
         })
       );
       mistMesh = new THREE.Mesh(mistGeo, mistMat);
-      mistMesh.position.set(bounds.centerWorldX, 0.62, bounds.centerWorldZ - 0.35);
+      mistMesh.position.set(bounds.centerWorldX, 0.58, bounds.centerWorldZ);
       mistMesh.renderOrder = 3;
       this.rootGroup.add(mistMesh);
     }
@@ -473,14 +503,16 @@ export class FrontierSystem {
     const villagerPos = frontierLocalToWorld(bounds, config.villager.localX, config.villager.localZ);
     const villager = this.buildVillagerNpc(config, villagerPos.x, villagerPos.z);
 
-    // 3. 3Dモニュメンタル関所ゲート（エリア9北端は壮大な時代ワープ祭壇）
+    // 3. 3Dモニュメンタル関所ゲート（共有境界上に回転配置；エリア9は大祭壇）
     const gate = this.buildGate(config, bounds);
 
-    // 4. 歴史イベント固有のランドマーク／モニュメント（エリア2..9の南側広場脇）
+    // 4. 歴史イベント固有のランドマーク（エリア2..8の空き隅へ配置；エリア9は大祭壇が主役）
     let landmarkSpinner: THREE.Object3D | undefined;
-    if (!isBaseCamp) {
-      const mirrorSign = config.zoneIndex % 2 === 0 ? 1 : -1;
-      const lmPos = frontierLocalToWorld(bounds, -mirrorSign * 3.8, 4.8);
+    if (!isBaseCamp && !isAltarArea) {
+      const hasProc = Boolean(config.processor);
+      const lmLocalX = hasProc ? -8.8 : 4.2;
+      const lmLocalZ = hasProc ? 8.8 : -8.2;
+      const lmPos = frontierLocalToWorld(bounds, lmLocalX, lmLocalZ);
       landmarkSpinner = this.buildIncidentLandmark(config, lmPos.x, lmPos.z);
     }
 
@@ -491,7 +523,7 @@ export class FrontierSystem {
       chests.push(this.buildChest(cDef, config.zoneIndex, pos.x, pos.z));
     }
 
-    // 6. 単一特産リソース採取ノード（エリア2..9に各3〜4基）
+    // 6. 単一特産リソース採取ノード
     const nodes: ResourceNodeRuntime[] = [];
     for (let i = 0; i < config.nodes.length; i++) {
       const nDef = config.nodes[i];
@@ -506,7 +538,15 @@ export class FrontierSystem {
     const shrinePos = frontierLocalToWorld(bounds, config.shrine.localX, config.shrine.localZ);
     const shrine = this.buildShrine(config.shrine, config.zoneIndex, shrinePos.x, shrinePos.z);
 
-    // 8. 必要通貨・資材コスト初期化
+    // 8. 加工特化エリア内の実稼働 3D ProcessorStation（焚き火・製材所・鍛冶屋・窯・製糸場・高炉・半導体・ロボ）
+    let processorStation: ProcessorStation | null = null;
+    if (config.processor) {
+      processorStation = this.buildAreaProcessor(config.processor, bounds);
+      processorStation.group.visible = isBaseCamp;
+      this.rootGroup.add(processorStation.group);
+    }
+
+    // 9. 必要通貨・資材コスト初期化
     const requiredMaterials: MaterialCostItem[] = (config.mission.materials ?? []).map((m) => ({
       itemId: m.itemId,
       amount: m.amount,
@@ -530,7 +570,7 @@ export class FrontierSystem {
       brightProgress: isBaseCamp ? 1 : 0,
       mistMesh,
       mistMat,
-      mistOpacity: isBaseCamp ? 0 : 0.28,
+      mistOpacity: isBaseCamp ? 0 : 0.26,
       totalCurrencyCost: config.mission.currencyCost,
       remainingCurrency: config.mission.currencyCost,
       inFlightCurrency: 0,
@@ -542,6 +582,7 @@ export class FrontierSystem {
       chests,
       nodes,
       shrine,
+      processorStation,
       landmarkSpinner,
     };
 
@@ -549,177 +590,313 @@ export class FrontierSystem {
     return runtime;
   }
 
+  /** エリア固有の加工ステーション（ProcessorStation）をワールド座標へ構築 */
+  private buildAreaProcessor(def: FrontierProcessorDef, bounds: FrontierZoneGridBounds): ProcessorStation {
+    const center = frontierLocalToWorld(bounds, def.localX, def.localZ);
+    const inDef = ITEM_DEFS[def.inputItemId];
+    const outDef = ITEM_DEFS[def.outputItemId];
+    const visualKind = mapProcessorStyle(def.style);
+
+    return new ProcessorStation(
+      {
+        id: def.id,
+        name: def.label,
+        inputItem: def.inputItemId,
+        outputItem: def.outputItemId,
+        processDuration: Math.max(0.45, def.processSeconds),
+        maxInputStack: 14,
+        maxOutputStack: 18,
+        inputZonePos: new THREE.Vector3(center.x - 1.9, 0.04, center.z - 0.55),
+        stationPos: new THREE.Vector3(center.x, 0, center.z),
+        outputZonePos: new THREE.Vector3(center.x + 1.9, 0.04, center.z + 0.55),
+        inputLabel: `📥 ${inDef.icon} 投入`,
+        outputLabel: `📤 ${outDef.icon} 受取`,
+        visualKind,
+        outputCols: visualKind === 'sawmill' ? 3 : 2,
+        outputRows: 2,
+      },
+      this.palette,
+      this.era.id,
+      this.assetManager
+    );
+  }
+
   /**
-   * エリア2..9の地面スラブ・中央街道・縁石・外周リボン・アクセント敷石・沿道灯籠を
-   * すべて InstancedMesh にバッチ化（計7ドローコールで8区画全体を描画）
+   * エリア2..9（周囲8マス・各23.4m×23.4m）の地面スラブ・十字街道・中央広場・四隅灯籠を
+   * すべて InstancedMesh に一括バッチ化（60fps維持・ゼロGC）
    */
-  private buildBatchedFrontierTerrainAndDecor(): void {
+  private buildBatched3x3TerrainAndDecor(): void {
     const frontierZones = this.zones.filter((z) => z.config.zoneIndex >= 2);
     if (frontierZones.length === 0) return;
 
     const id = this.era.id;
-    const zoneW = FRONTIER_ZONE_WIDTH_TILES * TILE_SIZE;
-    const zoneD = FRONTIER_ZONE_DEPTH_TILES * TILE_SIZE;
+    const cellSize = FRONTIER_CELL_WORLD_SIZE;
     const count = frontierZones.length;
 
-    // 1. 地面スラブ（白色Toonマテリアル＋instanceColorで区画別パステル色＆到達明転を制御）
-    const groundGeo = this.cachedGeo('fr_zone_ground', () => new THREE.BoxGeometry(zoneW, 0.032, zoneD));
-    const groundMat = this.trackMat(
-      this.palette.toon(`fr_ground_inst_${id}`, 0xffffff).clone()
-    );
+    // 1. 地面スラブ（上面 y = +0.015、本土エプロン +0.005 とエリア1 +0.02 の間にシームレス接地）
+    const groundGeo = this.cachedGeo('fr_3x3_ground', () => new THREE.BoxGeometry(cellSize - 0.04, 0.03, cellSize - 0.04));
+    const groundMat = this.trackMat(this.palette.toon(`fr_ground_inst_${id}`, 0xffffff).clone());
     const groundInst = new THREE.InstancedMesh(groundGeo, groundMat, count);
     groundInst.receiveShadow = true;
 
-    // 2. 中央RPG街道
-    const roadGeo = this.cachedGeo('fr_zone_road', () => new THREE.BoxGeometry(3.6, 0.022, zoneD));
-    const roadMat = this.trackMat(
-      this.palette.toon(`fr_road_inst_${id}`, 0xffffff).clone()
+    // 2. 十字街道（南北ライン＋東西ライン：隣接セルの道とピタリと接続）
+    const roadNsGeo = this.cachedGeo('fr_3x3_road_ns', () => new THREE.BoxGeometry(3.2, 0.02, cellSize - 0.04));
+    const roadEwGeo = this.cachedGeo('fr_3x3_road_ew', () => new THREE.BoxGeometry(cellSize - 0.04, 0.02, 3.2));
+    const roadMat = this.trackMat(this.palette.toon(`fr_road_inst_${id}`, 0xffffff).clone());
+    const roadNsInst = new THREE.InstancedMesh(roadNsGeo, roadMat, count);
+    const roadEwInst = new THREE.InstancedMesh(roadEwGeo, roadMat, count);
+    roadNsInst.receiveShadow = true;
+    roadEwInst.receiveShadow = true;
+
+    // 3. 中央交差点のスクエア広場
+    const plazaGeo = this.cachedGeo('fr_3x3_plaza', () => new THREE.BoxGeometry(4.6, 0.022, 4.6));
+    const plazaMat = this.palette.toon(
+      `fr_3x3_plaza_${id}`,
+      id === 'jomon' ? 0xebd09a : id === 'edo' ? 0xe5dac0 : id === 'meiji' ? 0xd9c7a6 : 0xeef6ff
     );
-    const roadInst = new THREE.InstancedMesh(roadGeo, roadMat, count);
-    roadInst.receiveShadow = true;
+    const plazaInst = new THREE.InstancedMesh(plazaGeo, plazaMat, count);
+    plazaInst.receiveShadow = true;
 
-    // 3. 中央街道の左右縁石
-    const trimGeo = this.cachedGeo('fr_zone_road_trim', () => new THREE.BoxGeometry(0.2, 0.034, zoneD));
-    const trimMat =
-      id === 'reiwa'
-        ? this.palette.basic('fr_trim_inst_reiwa', { color: 0x4ceeff })
-        : this.palette.toon(`fr_trim_inst_${id}`, 0xf3e4c4);
-    const trimInst = new THREE.InstancedMesh(trimGeo, trimMat, count * 2);
-
-    // 4. 区画左右外周の境界リボン（instanceColorで区画アクセント色）
-    const edgeGeo = this.cachedGeo('fr_zone_edge', () => new THREE.BoxGeometry(0.32, 0.05, zoneD));
-    const edgeMat = this.trackMat(
-      this.palette.toon(`fr_edge_inst_${id}`, 0xffffff).clone()
+    // 4. 各セル四隅の時代別コーナー灯籠・マーカー（各4基 × 8エリア = 32基）
+    const poleGeo = this.cachedGeo('fr_lantern_pole', () => new THREE.CylinderGeometry(0.07, 0.1, 1.55, 6));
+    const headGeo = this.cachedGeo('fr_lantern_head', () =>
+      id === 'reiwa' ? new THREE.OctahedronGeometry(0.22, 0) : new THREE.BoxGeometry(0.32, 0.34, 0.32)
     );
-    const edgeInst = new THREE.InstancedMesh(edgeGeo, edgeMat, count * 2);
+    const poleMat = this.palette.toon(
+      `fr_pole_${id}`,
+      id === 'jomon' ? 0x6e4220 : id === 'edo' ? 0x8e96a0 : id === 'meiji' ? 0x2a323e : 0xeef6ff
+    );
+    const headMat = this.palette.basic(`fr_lamp_${id}`, {
+      color: id === 'jomon' ? 0xffa640 : id === 'edo' ? 0xffe280 : id === 'meiji' ? 0xfff0a4 : 0x4ef2ff,
+    });
+    const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, count * 4);
+    const headInst = new THREE.InstancedMesh(headGeo, headMat, count * 4);
 
-    const tilePositions: { x: number; z: number }[] = [];
-    const postPositions: { x: number; z: number }[] = [];
+    let cornerIdx = 0;
+    const cornerOffset = CELL_HALF_WORLD - 1.65;
 
     for (let i = 0; i < count; i++) {
       const zone = frontierZones[i]!;
       const b = zone.bounds;
 
-      // 地面
-      this.dummy.position.set(b.centerWorldX, 0.016, b.centerWorldZ);
+      // 地面スラブ（中心 y = 0 → 上面 +0.015）
+      this.dummy.position.set(b.centerWorldX, 0.0, b.centerWorldZ);
       this.dummy.rotation.set(0, 0, 0);
       this.dummy.scale.set(1, 1, 1);
       this.dummy.updateMatrix();
       groundInst.setMatrixAt(i, this.dummy.matrix);
       groundInst.setColorAt(i, zone.dimmedGroundColor);
 
-      // 街道
-      this.dummy.position.set(b.centerWorldX, 0.024, b.centerWorldZ);
-      this.dummy.updateMatrix();
-      roadInst.setMatrixAt(i, this.dummy.matrix);
+      // 十字街道
       this.tmpColor.setHex(zone.config.roadColor);
-      roadInst.setColorAt(i, this.tmpColor);
+      this.dummy.position.set(b.centerWorldX, 0.014, b.centerWorldZ);
+      this.dummy.updateMatrix();
+      roadNsInst.setMatrixAt(i, this.dummy.matrix);
+      roadNsInst.setColorAt(i, this.tmpColor);
+      roadEwInst.setMatrixAt(i, this.dummy.matrix);
+      roadEwInst.setColorAt(i, this.tmpColor);
 
-      // 縁石（左右）
-      this.dummy.position.set(b.centerWorldX - 1.85, 0.027, b.centerWorldZ);
+      // 中央広場
+      this.dummy.position.set(b.centerWorldX, 0.016, b.centerWorldZ);
       this.dummy.updateMatrix();
-      trimInst.setMatrixAt(i * 2, this.dummy.matrix);
-      this.dummy.position.set(b.centerWorldX + 1.85, 0.027, b.centerWorldZ);
-      this.dummy.updateMatrix();
-      trimInst.setMatrixAt(i * 2 + 1, this.dummy.matrix);
+      plazaInst.setMatrixAt(i, this.dummy.matrix);
 
-      // 境界リボン（左右）
-      this.tmpColor.setHex(zone.config.accentColor);
-      this.dummy.position.set(b.centerWorldX - zoneW * 0.5 + 0.16, 0.03, b.centerWorldZ);
-      this.dummy.updateMatrix();
-      edgeInst.setMatrixAt(i * 2, this.dummy.matrix);
-      edgeInst.setColorAt(i * 2, this.tmpColor);
-      this.dummy.position.set(b.centerWorldX + zoneW * 0.5 - 0.16, 0.03, b.centerWorldZ);
-      this.dummy.updateMatrix();
-      edgeInst.setMatrixAt(i * 2 + 1, this.dummy.matrix);
-      edgeInst.setColorAt(i * 2 + 1, this.tmpColor);
+      // 四隅のコーナー灯籠
+      for (const sx of [-cornerOffset, cornerOffset]) {
+        for (const sz of [-cornerOffset, cornerOffset]) {
+          const lx = b.centerWorldX + sx;
+          const lz = b.centerWorldZ + sz;
+          this.dummy.position.set(lx, 0.78, lz);
+          this.dummy.rotation.set(0, 0, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          poleInst.setMatrixAt(cornerIdx, this.dummy.matrix);
 
-      // 区画内のアクセント敷石＆沿道灯籠
-      for (let gz = b.minGridZ + 1; gz <= b.maxGridZ - 1; gz += 2) {
-        const wz = gz * TILE_SIZE;
-        tilePositions.push({ x: -3 * TILE_SIZE, z: wz });
-        tilePositions.push({ x: 3 * TILE_SIZE, z: wz });
-        postPositions.push({ x: -2.25, z: wz });
-        postPositions.push({ x: 2.25, z: wz });
+          this.dummy.position.set(lx, 1.72, lz);
+          this.dummy.rotation.set(0, Math.PI * 0.25, 0);
+          this.dummy.updateMatrix();
+          headInst.setMatrixAt(cornerIdx, this.dummy.matrix);
+          cornerIdx++;
+        }
       }
     }
 
     groundInst.instanceMatrix.needsUpdate = true;
     if (groundInst.instanceColor) groundInst.instanceColor.needsUpdate = true;
-    roadInst.instanceMatrix.needsUpdate = true;
-    if (roadInst.instanceColor) roadInst.instanceColor.needsUpdate = true;
-    trimInst.instanceMatrix.needsUpdate = true;
-    edgeInst.instanceMatrix.needsUpdate = true;
-    if (edgeInst.instanceColor) edgeInst.instanceColor.needsUpdate = true;
+    roadNsInst.instanceMatrix.needsUpdate = true;
+    if (roadNsInst.instanceColor) roadNsInst.instanceColor.needsUpdate = true;
+    roadEwInst.instanceMatrix.needsUpdate = true;
+    if (roadEwInst.instanceColor) roadEwInst.instanceColor.needsUpdate = true;
+    plazaInst.instanceMatrix.needsUpdate = true;
+    poleInst.instanceMatrix.needsUpdate = true;
+    headInst.instanceMatrix.needsUpdate = true;
 
     this.groundInstMesh = groundInst;
-    this.rootGroup.add(groundInst, roadInst, trimInst, edgeInst);
-    this.ownedInstancedMeshes.push(groundInst, roadInst, trimInst, edgeInst);
+    this.rootGroup.add(groundInst, roadNsInst, roadEwInst, plazaInst, poleInst, headInst);
+    this.ownedInstancedMeshes.push(groundInst, roadNsInst, roadEwInst, plazaInst, poleInst, headInst);
+  }
 
-    // 5. アクセント敷石バッチ
-    if (tilePositions.length > 0) {
-      const patchGeo = this.cachedGeo('fr_tile_patch', () => new THREE.BoxGeometry(2.05, 0.012, 2.05));
-      const patchMat = this.palette.basic(`fr_tile_patch_${id}`, {
-        color: id === 'reiwa' ? 0xffffff : 0xfff8dc,
-        transparent: true,
-        opacity: 0.14,
-        depthWrite: false,
-      });
-      const patchInst = new THREE.InstancedMesh(patchGeo, patchMat, tilePositions.length);
-      for (let i = 0; i < tilePositions.length; i++) {
-        const p = tilePositions[i]!;
-        this.dummy.position.set(p.x, 0.036, p.z);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(1, 1, 1);
-        this.dummy.updateMatrix();
-        patchInst.setMatrixAt(i, this.dummy.matrix);
-      }
-      patchInst.instanceMatrix.needsUpdate = true;
-      this.rootGroup.add(patchInst);
-      this.ownedInstancedMeshes.push(patchInst);
+  /**
+   * 3×3内部の12共有境界に沿って時代別の低い境界柵を配置。
+   * - 関所ゲートがある8境界：ゲート両脇の翼柵を固定配置（ゲート扉が開いて通過可能になる）
+   * - 関所がない4ショートカット境界（1↔4, 1↔6, 1↔8, 2↔9）：両側エリアが解放された瞬間に中央の扉柵を自動で非表示＆開放！
+   */
+  private buildInternalBorderFences(): void {
+    const id = this.era.id;
+    const coordToArea = new Map<string, FrontierAreaIndex>();
+    for (let k = 1; k <= FRONTIER_AREA_COUNT; k++) {
+      const idx = k as FrontierAreaIndex;
+      const c = FRONTIER_SPIRAL_COORDS[idx];
+      coordToArea.set(`${c.col},${c.row}`, idx);
     }
 
-    // 6. 時代別の沿道灯籠・街灯・ホロマーカーバッチ
-    if (postPositions.length > 0) {
-      const poleGeo = this.cachedGeo('fr_lantern_pole', () => new THREE.CylinderGeometry(0.07, 0.1, 1.55, 6));
-      const headGeo = this.cachedGeo('fr_lantern_head', () =>
-        id === 'reiwa' ? new THREE.OctahedronGeometry(0.22, 0) : new THREE.BoxGeometry(0.32, 0.34, 0.32)
-      );
-      const poleMat = this.palette.toon(
-        `fr_pole_${id}`,
-        id === 'jomon' ? 0x6e4220 : id === 'edo' ? 0x8e96a0 : id === 'meiji' ? 0x2a323e : 0xeef6ff
-      );
-      const headMat = this.palette.basic(`fr_lamp_${id}`, {
-        color: id === 'jomon' ? 0xffa640 : id === 'edo' ? 0xffe280 : id === 'meiji' ? 0xfff0a4 : 0x4ef2ff,
-      });
-      const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, postPositions.length);
-      const headInst = new THREE.InstancedMesh(headGeo, headMat, postPositions.length);
+    // 関所ゲートが置かれている共有境界ペア集合
+    const gatedPairs = new Set<string>();
+    const pairKey = (a: number, b: number): string => (a < b ? `${a}_${b}` : `${b}_${a}`);
+    for (let k = 1; k <= 8; k++) {
+      gatedPairs.add(pairKey(k, k + 1));
+    }
 
-      for (let i = 0; i < postPositions.length; i++) {
-        const p = postPositions[i]!;
-        this.dummy.position.set(p.x, 0.78, p.z);
-        this.dummy.rotation.set(0, 0, 0);
+    const borders: InternalBorderDef[] = [];
+    const coords: readonly FrontierGridCoord[] = [-1, 0, 1];
+
+    // 東西に隣接する6境界（境界線は南北に伸びる → rotY = Math.PI / 2）
+    for (const row of coords) {
+      for (const col of [-1, 0] as const) {
+        const a = coordToArea.get(`${col},${row}`);
+        const b = coordToArea.get(`${col + 1},${row}`);
+        if (!a || !b) continue;
+        borders.push({
+          areaA: a,
+          areaB: b,
+          worldX: (col + 0.5) * FRONTIER_CELL_WORLD_SIZE,
+          worldZ: row * FRONTIER_CELL_WORLD_SIZE,
+          rotY: Math.PI / 2,
+          hasGate: gatedPairs.has(pairKey(a, b)),
+        });
+      }
+    }
+
+    // 南北に隣接する6境界（境界線は東西に伸びる → rotY = 0）
+    for (const col of coords) {
+      for (const row of [-1, 0] as const) {
+        const a = coordToArea.get(`${col},${row}`);
+        const b = coordToArea.get(`${col},${row + 1}`);
+        if (!a || !b) continue;
+        borders.push({
+          areaA: a,
+          areaB: b,
+          worldX: col * FRONTIER_CELL_WORLD_SIZE,
+          worldZ: (row + 0.5) * FRONTIER_CELL_WORLD_SIZE,
+          rotY: 0,
+          hasGate: gatedPairs.has(pairKey(a, b)),
+        });
+      }
+    }
+
+    const fenceColor =
+      id === 'jomon' ? 0x8b5a2e : id === 'edo' ? 0x5c4636 : id === 'meiji' ? 0xa64e3e : 0x3b5c7c;
+    const postColor =
+      id === 'jomon' ? 0x613a18 : id === 'edo' ? 0x343d4a : id === 'meiji' ? 0x2c3440 : 0xeef6ff;
+    const accentColor =
+      id === 'jomon' ? 0xdcb472 : id === 'edo' ? 0xe8dcc2 : id === 'meiji' ? 0xf2ebe0 : 0x4ef2ff;
+
+    const railMat = this.palette.toon(`fr_bf_rail_${id}`, fenceColor);
+    const postMat = this.palette.toon(`fr_bf_post_${id}`, postColor);
+    const trimMat =
+      id === 'reiwa'
+        ? this.palette.basic('fr_bf_trim_reiwa', { color: accentColor })
+        : this.palette.toon(`fr_bf_trim_${id}`, accentColor);
+
+    // 翼柵（各境界の左右、長さ 8.3m：±2.85m〜±11.15m）を InstancedMesh 一括描画
+    const wingLen = 8.3;
+    const wingCenterOffset = 2.85 + wingLen * 0.5; // 7.0m
+    const wingGeo = this.cachedGeo('fr_bf_wing_rail', () => new THREE.BoxGeometry(wingLen, 0.54, 0.24));
+    const wingTopGeo = this.cachedGeo('fr_bf_wing_top', () => new THREE.BoxGeometry(wingLen + 0.1, 0.12, 0.3));
+    const postGeo = this.cachedGeo('fr_bf_post', () => new THREE.BoxGeometry(0.32, 0.84, 0.32));
+
+    const wingCount = borders.length * 2;
+    const wingInst = new THREE.InstancedMesh(wingGeo, railMat, wingCount);
+    const wingTopInst = new THREE.InstancedMesh(wingTopGeo, trimMat, wingCount);
+    const postInst = new THREE.InstancedMesh(postGeo, postMat, borders.length * 6);
+    wingInst.castShadow = true;
+    wingInst.receiveShadow = true;
+
+    let wIdx = 0;
+    let pIdx = 0;
+
+    // ショートカット境界の中央扉柵（幅 5.4m）ジオメトリ
+    const doorRailGeo = this.cachedGeo('fr_bf_door_rail', () => new THREE.BoxGeometry(5.2, 0.56, 0.26));
+    const doorTrimGeo = this.cachedGeo('fr_bf_door_trim', () => new THREE.BoxGeometry(5.3, 0.14, 0.32));
+
+    for (const b of borders) {
+      const cosR = Math.cos(b.rotY);
+      const sinR = Math.sin(b.rotY);
+
+      for (const side of [-1, 1]) {
+        const localOff = side * wingCenterOffset;
+        const wx = b.worldX + cosR * localOff;
+        const wz = b.worldZ - sinR * localOff;
+
+        this.dummy.position.set(wx, 0.3, wz);
+        this.dummy.rotation.set(0, b.rotY, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        poleInst.setMatrixAt(i, this.dummy.matrix);
+        wingInst.setMatrixAt(wIdx, this.dummy.matrix);
 
-        this.dummy.position.set(p.x, 1.72, p.z);
-        this.dummy.rotation.set(0, Math.PI * 0.25, 0);
+        this.dummy.position.set(wx, 0.62, wz);
         this.dummy.updateMatrix();
-        headInst.setMatrixAt(i, this.dummy.matrix);
+        wingTopInst.setMatrixAt(wIdx, this.dummy.matrix);
+        wIdx++;
+
+        // 各翼柵に3本の支柱
+        for (const pOff of [side * 2.9, side * 7.0, side * 11.1]) {
+          const px = b.worldX + cosR * pOff;
+          const pz = b.worldZ - sinR * pOff;
+          this.dummy.position.set(px, 0.42, pz);
+          this.dummy.rotation.set(0, b.rotY, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          postInst.setMatrixAt(pIdx++, this.dummy.matrix);
+        }
       }
-      poleInst.instanceMatrix.needsUpdate = true;
-      headInst.instanceMatrix.needsUpdate = true;
-      this.rootGroup.add(poleInst, headInst);
-      this.ownedInstancedMeshes.push(poleInst, headInst);
+
+      // 関所がない共有境界には、両側解放時に自動で開く中央ショートカット扉柵を設置
+      if (!b.hasGate) {
+        const doorwayGroup = new THREE.Group();
+        doorwayGroup.position.set(b.worldX, 0, b.worldZ);
+        doorwayGroup.rotation.y = b.rotY;
+
+        const bar = new THREE.Mesh(doorRailGeo, railMat);
+        bar.position.y = 0.32;
+        bar.castShadow = true;
+        const cap = new THREE.Mesh(doorTrimGeo, trimMat);
+        cap.position.y = 0.64;
+        doorwayGroup.add(bar, cap);
+        this.rootGroup.add(doorwayGroup);
+
+        this.shortcutFences.push({
+          areaA: b.areaA,
+          areaB: b.areaB,
+          doorwayGroup,
+          worldX: b.worldX,
+          worldZ: b.worldZ,
+          opened: false,
+        });
+      }
     }
+
+    wingInst.instanceMatrix.needsUpdate = true;
+    wingTopInst.instanceMatrix.needsUpdate = true;
+    postInst.instanceMatrix.needsUpdate = true;
+    this.rootGroup.add(wingInst, wingTopInst, postInst);
+    this.ownedInstancedMeshes.push(wingInst, wingTopInst, postInst);
   }
 
   /** 各エリアの3D村人NPCと頭上「💬 / ! / ✓」マーカー＆足元会話リングを構築 */
   private buildVillagerNpc(config: FrontierZoneConfig, wx: number, wz: number): VillagerRuntime {
     const grp = new THREE.Group();
     grp.position.set(wx, 0, wz);
-    // 中央街道側を向かせる
     grp.rotation.y = config.villager.localX > 0 ? -0.55 : 0.55;
 
     const id = this.era.id;
@@ -771,7 +948,6 @@ export class FrontierSystem {
     body.position.y = 0.44;
     body.castShadow = true;
 
-    // 帯・マフラーアクセント
     const sash = new THREE.Mesh(
       this.cachedGeo('fr_npc_sash', () => new THREE.CylinderGeometry(0.29, 0.31, 0.16, 10)),
       accentMat
@@ -886,7 +1062,7 @@ export class FrontierSystem {
     tex.needsUpdate = true;
   }
 
-  /** エリアごとの歴史イベントを象徴する3Dランドマーク・モニュメントを構築（エリア2..9） */
+  /** エリアごとの歴史イベントを象徴する3Dランドマーク・モニュメントを構築（エリア2..8） */
   private buildIncidentLandmark(config: FrontierZoneConfig, wx: number, wz: number): THREE.Object3D | undefined {
     const g = new THREE.Group();
     g.position.set(wx, 0, wz);
@@ -902,7 +1078,6 @@ export class FrontierSystem {
       color: id === 'reiwa' ? 0x4ef2ff : 0xffe478,
     });
 
-    // 共通の台座
     const base = new THREE.Mesh(
       this.cachedGeo('fr_lm_base', () => new THREE.CylinderGeometry(0.75, 0.92, 0.34, 8)),
       this.palette.toon(`fr_lm_stone_${id}`, id === 'reiwa' ? 0x263a52 : 0x7e8792)
@@ -916,7 +1091,6 @@ export class FrontierSystem {
 
     if (id === 'jomon') {
       if (variant === 0) {
-        // 縄文立石＆勾玉クレスト
         const stone = new THREE.Mesh(
           this.cachedGeo('fr_lm_j_mono', () => new THREE.CylinderGeometry(0.28, 0.48, 2.25, 6)),
           priMat
@@ -931,7 +1105,6 @@ export class FrontierSystem {
         spinner = crest;
         g.add(stone, crest);
       } else if (variant === 1) {
-        // 火焔型縄文土器モニュメント
         const pot = new THREE.Mesh(
           this.cachedGeo('fr_lm_j_pot', () => new THREE.CylinderGeometry(0.56, 0.32, 1.35, 10)),
           this.palette.toon('fr_lm_j_clay', 0xb86238)
@@ -946,7 +1119,6 @@ export class FrontierSystem {
         rim.position.y = 1.65;
         g.add(pot, rim);
       } else if (variant === 2) {
-        // 祭祀トーテム柱
         const pole = new THREE.Mesh(
           this.cachedGeo('fr_lm_j_pole', () => new THREE.CylinderGeometry(0.24, 0.3, 2.35, 8)),
           priMat
@@ -960,7 +1132,6 @@ export class FrontierSystem {
         wing.position.y = 2.15;
         g.add(pole, wing);
       } else {
-        // 太陽の石輪モニュメント
         const pillar = new THREE.Mesh(
           this.cachedGeo('fr_lm_j_pil', () => new THREE.BoxGeometry(0.58, 1.6, 0.58)),
           priMat
@@ -977,7 +1148,6 @@ export class FrontierSystem {
       }
     } else if (id === 'edo') {
       if (variant === 0 || variant === 2) {
-        // 街道の一里塚・高札モニュメント
         const board = new THREE.Mesh(
           this.cachedGeo('fr_lm_e_board', () => new THREE.BoxGeometry(1.38, 1.05, 0.22)),
           this.palette.toon('fr_lm_e_wood', 0x7c4e28)
@@ -992,7 +1162,6 @@ export class FrontierSystem {
         roof.position.y = 2.22;
         g.add(board, roof);
       } else {
-        // 朱塗り大灯籠・旗指物モニュメント
         const shaft = new THREE.Mesh(
           this.cachedGeo('fr_lm_e_shaft', () => new THREE.CylinderGeometry(0.18, 0.26, 1.6, 8)),
           priMat
@@ -1014,7 +1183,6 @@ export class FrontierSystem {
       }
     } else if (id === 'meiji') {
       if (variant === 0 || variant === 2) {
-        // 赤レンガ時計・記念塔
         const tower = new THREE.Mesh(
           this.cachedGeo('fr_lm_m_tower', () => new THREE.BoxGeometry(0.86, 2.25, 0.86)),
           priMat
@@ -1035,7 +1203,6 @@ export class FrontierSystem {
         spire.position.y = 2.86;
         g.add(tower, dial, spire);
       } else {
-        // 蒸気歯車モニュメント
         const col = new THREE.Mesh(
           this.cachedGeo('fr_lm_m_col', () => new THREE.CylinderGeometry(0.24, 0.34, 1.5, 8)),
           this.palette.toon('fr_lm_m_iron', 0x364150)
@@ -1051,7 +1218,6 @@ export class FrontierSystem {
         g.add(col, gear);
       }
     } else {
-      // 令和：ホログラムデータ柱＆回転量子リング
       const pylon = new THREE.Mesh(
         this.cachedGeo('fr_lm_r_pylon', () => new THREE.CylinderGeometry(0.22, 0.36, 1.9, 8)),
         priMat
@@ -1071,10 +1237,15 @@ export class FrontierSystem {
     return spinner;
   }
 
-  /** 時代・エリアごとの3Dモニュメンタル関所ゲート（エリア9は壮大な時代ワープ祭壇）を構築 */
+  /**
+   * 時代・エリアごとの3Dモニュメンタル関所ゲートを構築
+   * - (bounds.gateWorldX, 0, bounds.gateWorldZ) に配置し、bounds.gateRotY（南北=0 / 東西=PI/2）で正確に回転
+   * - 投資パッドは現エリア内側（getGateInwardOffset）へ独立配置し、どの方向からでも直感的に納品可能
+   */
   private buildGate(config: FrontierZoneConfig, bounds: FrontierZoneGridBounds): GateRuntime {
     const g = new THREE.Group();
-    g.position.set(bounds.centerWorldX, 0, bounds.gateWorldZ);
+    g.position.set(bounds.gateWorldX, 0, bounds.gateWorldZ);
+    g.rotation.y = bounds.gateRotY;
 
     const style = config.gateStyle;
     const isGrand = config.zoneIndex === FRONTIER_AREA_COUNT;
@@ -1241,7 +1412,7 @@ export class FrontierSystem {
       })
     );
     const sealMesh = new THREE.Mesh(sealGeo, sealMat);
-    sealMesh.position.set(0, doorH * 0.5 + 0.05, 0.18);
+    sealMesh.position.set(0, doorH * 0.5 + 0.05, 0);
     sealMesh.renderOrder = 5;
     g.add(sealMesh);
 
@@ -1262,9 +1433,12 @@ export class FrontierSystem {
     pillarMesh.renderOrder = 7;
     g.add(pillarMesh);
 
-    // 6. 関所手前の納品・投資パッド（z = +1.85m）
+    // 6. 関所手前（現エリア内側）の納品・投資パッド
+    const inward = getGateInwardOffset(bounds.gateEdge);
+    const padWorldX = bounds.gateWorldX + inward.dx;
+    const padWorldZ = bounds.gateWorldZ + inward.dz;
     const padGroup = new THREE.Group();
-    padGroup.position.set(0, 0.045, GATE_PAD_LOCAL_Z);
+    padGroup.position.set(padWorldX, 0.045, padWorldZ);
     const padRingGeo = this.cachedGeo('fr_gate_pad_ring', () => {
       const rg = new THREE.RingGeometry(1.18, 1.48, 28);
       rg.rotateX(-Math.PI / 2);
@@ -1297,7 +1471,7 @@ export class FrontierSystem {
     padProgressMesh.position.y = 0.01;
     padProgressMesh.scale.set(0.01, 1, 0.01);
     padGroup.add(padRingMesh, padProgressMesh);
-    g.add(padGroup);
+    this.rootGroup.add(padGroup);
 
     // 7. 関所頭上の高コントラストCanvasバッジ
     const badgeCanvas = document.createElement('canvas');
@@ -1313,22 +1487,10 @@ export class FrontierSystem {
       })
     );
     const badgeSprite = new THREE.Sprite(badgeMat);
-    badgeSprite.position.set(0, pillarH + (isGrand ? 3.5 : 2.35), 0.2);
+    badgeSprite.position.set(0, pillarH + (isGrand ? 3.5 : 2.35), 0);
     badgeSprite.scale.set(4.5, 1.8, 1);
     badgeSprite.renderOrder = 14;
     g.add(badgeSprite);
-
-    // 8. 左右のゲート脇を固めるバリケード柵（エリア2..9の境界幅にフィット）
-    const fenceW = (FRONTIER_ZONE_WIDTH_TILES * TILE_SIZE) * 0.5 - gateHalfW - 0.55;
-    if (fenceW > 0.6) {
-      const fenceGeo = this.cachedGeo(`fr_fence_${fenceW.toFixed(1)}`, () => new THREE.BoxGeometry(fenceW, 0.72, 0.34));
-      for (const side of [-1, 1]) {
-        const fence = new THREE.Mesh(fenceGeo, secondaryMat);
-        fence.position.set(side * (gateHalfW + 0.55 + fenceW * 0.5), 0.36, 0);
-        fence.castShadow = true;
-        g.add(fence);
-      }
-    }
 
     this.rootGroup.add(g);
 
@@ -1344,6 +1506,8 @@ export class FrontierSystem {
       pillarMat,
       pillarTimer: 0,
       padGroup,
+      padWorldX,
+      padWorldZ,
       padRingMesh,
       padProgressMesh,
       badgeCanvas,
@@ -1441,7 +1605,7 @@ export class FrontierSystem {
     };
   }
 
-  /** 単一特産リソース採取ノード（新9種特産品＋従来資源を明瞭なローポリ形状で識別表示）を構築 */
+  /** 単一特産リソース採取ノード（イノシシ・大杉・鮮魚・桑繭・太陽光セル・歴史特産品を専用ローポリ造形で構築） */
   private buildResourceNode(
     def: FrontierNodeDef,
     zoneId: string,
@@ -1498,8 +1662,143 @@ export class FrontierSystem {
     const secMat = this.palette.toon(`fr_node_s_${def.itemId}`, itemDef.secondaryColor);
     const goldMat = this.palette.toon('fr_node_gold', 0xffd84a, 0xffaa00, 0.28);
 
-    // 9種の歴史特産アイテムは一目でわかる専用ローポリ造形で構築
-    if (def.itemId === 'clay_pot') {
+    const isWanderingBoar = def.itemId === 'raw_meat' || def.kind === 'wild_hunt';
+
+    if (isWanderingBoar) {
+      // 生き生きと動き回る3Dイノシシ（胴体・頭・鼻先・白い牙・4本の足・たてがみ）
+      const furMat = this.palette.toon('fr_n_boar_fur', 0x8b4d26);
+      const darkFurMat = this.palette.toon('fr_n_boar_dark', 0x5c3015);
+      const snoutMat = this.palette.toon('fr_n_boar_snout', 0xe29b82);
+      const tuskMat = this.palette.toon('fr_n_boar_tusk', 0xfff8e6);
+
+      const body = new THREE.Mesh(
+        this.cachedGeo('fr_n_boar_b', () => new THREE.BoxGeometry(1.18, 0.68, 0.72)),
+        furMat
+      );
+      body.position.y = 0.62;
+      body.castShadow = true;
+
+      const mane = new THREE.Mesh(
+        this.cachedGeo('fr_n_boar_mane', () => new THREE.BoxGeometry(0.86, 0.18, 0.26)),
+        darkFurMat
+      );
+      mane.position.set(0.08, 0.98, 0);
+
+      const head = new THREE.Mesh(
+        this.cachedGeo('fr_n_boar_h', () => new THREE.BoxGeometry(0.48, 0.46, 0.54)),
+        darkFurMat
+      );
+      head.position.set(0.7, 0.64, 0);
+      head.castShadow = true;
+
+      const snout = new THREE.Mesh(
+        this.cachedGeo('fr_n_boar_sn', () => new THREE.BoxGeometry(0.22, 0.24, 0.34)),
+        snoutMat
+      );
+      snout.position.set(0.98, 0.58, 0);
+
+      const tuskGeo = this.cachedGeo('fr_n_boar_tk', () => new THREE.ConeGeometry(0.055, 0.24, 5));
+      for (const tz of [-0.16, 0.16]) {
+        const tusk = new THREE.Mesh(tuskGeo, tuskMat);
+        tusk.position.set(0.96, 0.64, tz);
+        tusk.rotation.z = -0.45;
+        visualGroup.add(tusk);
+      }
+
+      const legGeo = this.cachedGeo('fr_n_boar_leg', () => new THREE.BoxGeometry(0.16, 0.36, 0.16));
+      for (const [lx, lz] of [
+        [-0.36, -0.22],
+        [-0.36, 0.22],
+        [0.36, -0.22],
+        [0.36, 0.22],
+      ] as readonly [number, number][]) {
+        const leg = new THREE.Mesh(legGeo, darkFurMat);
+        leg.position.set(lx, 0.18, lz);
+        visualGroup.add(leg);
+      }
+
+      visualGroup.add(body, mane, head, snout);
+    } else if (def.itemId === 'log' || def.kind === 'ancient_tree') {
+      // 背の高い3D大杉（3段の豊かな深緑の樹冠＋太い幹）
+      const trunk = new THREE.Mesh(
+        this.cachedGeo('fr_n_cedar_tr', () => new THREE.CylinderGeometry(0.24, 0.38, 1.55, 8)),
+        this.palette.toon('fr_n_tree_bark', 0x6b3e1d)
+      );
+      trunk.position.y = 0.78;
+      trunk.castShadow = true;
+      const leafDark = this.palette.toon('fr_n_cedar_d', 0x2e8c3a);
+      const leafMid = this.palette.toon('fr_n_cedar_m', 0x3eb848);
+      const leafTop = this.palette.toon('fr_n_cedar_t', 0x5ed45c);
+
+      const c1 = new THREE.Mesh(this.cachedGeo('fr_n_cedar_c1', () => new THREE.ConeGeometry(1.18, 1.45, 8)), leafDark);
+      c1.position.y = 1.85;
+      c1.castShadow = true;
+      const c2 = new THREE.Mesh(this.cachedGeo('fr_n_cedar_c2', () => new THREE.ConeGeometry(0.9, 1.35, 8)), leafMid);
+      c2.position.y = 2.68;
+      c2.castShadow = true;
+      const c3 = new THREE.Mesh(this.cachedGeo('fr_n_cedar_c3', () => new THREE.ConeGeometry(0.58, 1.1, 8)), leafTop);
+      c3.position.y = 3.4;
+      visualGroup.add(trunk, c1, c2, c3);
+    } else if (def.itemId === 'fish') {
+      // 江戸・縄文の鮮魚釣り堀ノード（青い水盤＋跳ねる魚）
+      const pond = new THREE.Mesh(
+        this.cachedGeo('fr_n_fish_pond', () => new THREE.CylinderGeometry(0.86, 0.94, 0.18, 14)),
+        this.palette.basic('fr_n_fish_water', { color: 0x38bdf8, transparent: true, opacity: 0.84 })
+      );
+      pond.position.y = 0.1;
+      const fishBody = new THREE.Mesh(
+        this.cachedGeo('fr_n_fish_body', () => new THREE.SphereGeometry(0.32, 10, 8)),
+        priMat
+      );
+      fishBody.scale.set(1.55, 0.78, 0.56);
+      fishBody.position.set(0, 0.78, 0);
+      fishBody.rotation.z = 0.25;
+      fishBody.castShadow = true;
+      const tail = new THREE.Mesh(
+        this.cachedGeo('fr_n_fish_tail', () => new THREE.ConeGeometry(0.24, 0.34, 4)),
+        secMat
+      );
+      tail.position.set(-0.5, 0.68, 0);
+      tail.rotation.z = -Math.PI * 0.45;
+      visualGroup.add(pond, fishBody, tail);
+    } else if (def.itemId === 'cocoon') {
+      // 明治の桑畑＆白銀の繭ノード
+      const bush = new THREE.Mesh(
+        this.cachedGeo('fr_n_coc_bush', () => new THREE.DodecahedronGeometry(0.68, 0)),
+        this.palette.toon('fr_n_coc_leaf', 0x4fb848)
+      );
+      bush.position.y = 0.48;
+      bush.scale.set(1.18, 0.72, 1.18);
+      bush.castShadow = true;
+      const cocGeo = this.cachedGeo('fr_n_coc_pod', () => new THREE.CapsuleGeometry(0.16, 0.24, 4, 8));
+      const cocMat = this.palette.toon('fr_n_coc_white', 0xfff8e6, 0xffe8a3, 0.22);
+      for (const [cx, cy, cz] of [[-0.28, 0.94, 0.16], [0.28, 0.9, -0.14], [0, 1.12, 0]] as const) {
+        const pod = new THREE.Mesh(cocGeo, cocMat);
+        pod.position.set(cx, cy, cz);
+        pod.rotation.z = cx * 0.9;
+        visualGroup.add(pod);
+      }
+      visualGroup.add(bush);
+    } else if (def.itemId === 'energy_cell') {
+      // 令和のクリーン太陽光エネルギーセルノード
+      const base = new THREE.Mesh(
+        this.cachedGeo('fr_n_en_base', () => new THREE.CylinderGeometry(0.56, 0.68, 0.32, 8)),
+        this.palette.toon('fr_n_en_alloy', 0x263a52)
+      );
+      base.position.y = 0.16;
+      const core = new THREE.Mesh(
+        this.cachedGeo('fr_n_en_core', () => new THREE.CylinderGeometry(0.32, 0.32, 1.05, 10)),
+        this.palette.basic('fr_n_en_glow', { color: itemDef.primaryColor })
+      );
+      core.position.y = 0.85;
+      const halo = new THREE.Mesh(
+        this.cachedGeo('fr_n_en_halo', () => new THREE.TorusGeometry(0.54, 0.06, 8, 18)),
+        this.palette.basic('fr_n_en_ring', { color: 0x54f4ff })
+      );
+      halo.rotation.x = Math.PI / 2;
+      halo.position.y = 0.88;
+      visualGroup.add(base, core, halo);
+    } else if (def.itemId === 'clay_pot') {
       const mound = new THREE.Mesh(
         this.cachedGeo('fr_n_clay_mound', () => new THREE.CylinderGeometry(0.66, 0.86, 0.42, 9)),
         secMat
@@ -1649,43 +1948,6 @@ export class FrontierSystem {
       );
       core.position.y = 1.05;
       visualGroup.add(ring, core);
-    } else if (def.kind === 'wild_hunt') {
-      const body = new THREE.Mesh(
-        this.cachedGeo('fr_n_boar_b', () => new THREE.BoxGeometry(1.18, 0.72, 0.72)),
-        this.palette.toon('fr_n_boar_fur', 0x9c5a2c, 0xffa838, 0.14)
-      );
-      body.position.y = 0.56;
-      body.castShadow = true;
-      const head = new THREE.Mesh(
-        this.cachedGeo('fr_n_boar_h', () => new THREE.BoxGeometry(0.48, 0.46, 0.54)),
-        this.palette.toon('fr_n_boar_head', 0x7c441e)
-      );
-      head.position.set(0.68, 0.58, 0);
-      const crest = new THREE.Mesh(
-        this.cachedGeo('fr_n_boar_crest', () => new THREE.OctahedronGeometry(0.24, 0)),
-        goldMat
-      );
-      crest.position.set(0, 1.24, 0);
-      visualGroup.add(body, head, crest);
-    } else if (def.kind === 'ancient_tree') {
-      const trunk = new THREE.Mesh(
-        this.cachedGeo('fr_n_tree_tr', () => new THREE.CylinderGeometry(0.24, 0.36, 1.35, 8)),
-        this.palette.toon('fr_n_tree_bark', 0x6e4220)
-      );
-      trunk.position.y = 0.68;
-      trunk.castShadow = true;
-      const crown1 = new THREE.Mesh(
-        this.cachedGeo('fr_n_tree_c1', () => new THREE.ConeGeometry(1.02, 1.45, 8)),
-        this.palette.toon('fr_n_tree_leaf', 0x3eb848, 0x86ff68, 0.15)
-      );
-      crown1.position.y = 1.65;
-      crown1.castShadow = true;
-      const crown2 = new THREE.Mesh(
-        this.cachedGeo('fr_n_tree_c2', () => new THREE.ConeGeometry(0.72, 1.15, 8)),
-        goldMat
-      );
-      crown2.position.y = 2.38;
-      visualGroup.add(trunk, crown1, crown2);
     } else if (def.kind === 'rich_ore') {
       const rock = new THREE.Mesh(
         this.cachedGeo('fr_n_ore_rock', () => new THREE.DodecahedronGeometry(0.78, 0)),
@@ -1747,8 +2009,11 @@ export class FrontierSystem {
       def,
       zoneId,
       zoneIndex,
+      homeX: wx,
+      homeZ: wz,
       worldX: wx,
       worldZ: wz,
+      isWanderingBoar,
       ready: true,
       cooldownSec: 0,
       maxCooldownSec: NODE_RESPAWN_COOLDOWN_SEC,
@@ -1968,7 +2233,6 @@ export class FrontierSystem {
     ctx.roundRect(cardX, cardY, cardW, cardH, 34);
     ctx.stroke();
 
-    // 上段：関所タイトル（会話前は村人への案内）
     ctx.font = '900 35px "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -1980,7 +2244,6 @@ export class FrontierSystem {
         : `🔒 エリア${zone.config.zoneIndex}：${zone.config.name}`;
     ctx.fillText(headerText, w * 0.5, cardY + 54, cardW - 44);
 
-    // 下段：通貨＆資材の残量ピル
     const parts: Array<{ text: string; paid: boolean; isCurrency: boolean }> = [];
     if (zone.totalCurrencyCost > 0) {
       const currencyPaid = zone.remainingCurrency <= 0;
@@ -2060,9 +2323,11 @@ export class FrontierSystem {
     return prev ? prev.cleared : false;
   }
 
-  /** アクティブな関所・納品パッド・村人マーカーの表示状態を同期 */
-  private refreshActiveGateStates(): void {
+  /** アクティブな関所・納品パッド・村人マーカー・加工機表示・ショートカット境界柵を同期 */
+  private refreshActiveGateStates(suppressShortcutBurst = false): void {
     const activeZone = this.getActiveUnclearedZone();
+    this.activeProcessorsScratch.length = 0;
+
     for (const zone of this.zones) {
       const isActive = activeZone?.config.id === zone.config.id;
       const accessible = this.isZoneAccessibleInternal(zone);
@@ -2070,6 +2335,14 @@ export class FrontierSystem {
 
       zone.gate.padGroup.visible = canDeliver;
       zone.gate.badgeSprite.visible = accessible || zone.cleared;
+
+      // 加工ステーションはエリア解放と同時に出現・稼働
+      if (zone.processorStation) {
+        zone.processorStation.group.visible = accessible;
+        if (accessible) {
+          this.activeProcessorsScratch.push(zone.processorStation);
+        }
+      }
 
       // 村人マーカー更新
       const nextMode: VillagerMarkerMode = zone.talked
@@ -2088,6 +2361,22 @@ export class FrontierSystem {
       );
 
       this.updateGateProgressMesh(zone);
+    }
+
+    // 両側のエリアが解放された共有境界のショートカット扉柵を自動開放
+    for (let i = 0; i < this.shortcutFences.length; i++) {
+      const sf = this.shortcutFences[i]!;
+      const shouldOpen = this.isAreaAccessible(sf.areaA) && this.isAreaAccessible(sf.areaB);
+      if (shouldOpen && !sf.opened) {
+        sf.opened = true;
+        sf.doorwayGroup.visible = false;
+        if (!suppressShortcutBurst) {
+          this.spawnBurst(sf.worldX, 0.9, sf.worldZ, 10);
+        }
+      } else if (!shouldOpen && sf.opened) {
+        sf.opened = false;
+        sf.doorwayGroup.visible = true;
+      }
     }
   }
 
@@ -2138,7 +2427,7 @@ export class FrontierSystem {
       zone.inFlightMaterials[mat.itemId] = 0;
     }
 
-    const nextZone = this.zones[zone.config.zoneIndex]; // zoneIndex is 1-based, so [zoneIndex] is area k+1
+    const nextZone = this.zones[zone.config.zoneIndex]; // zoneIndex は 1-based のため [zoneIndex] がエリア k+1
 
     if (immediate) {
       zone.gate.openProgress = 1;
@@ -2162,7 +2451,7 @@ export class FrontierSystem {
       zone.gate.pillarMesh.visible = true;
       zone.gate.pillarMat.opacity = 0.78;
       this.spawnBurst(
-        zone.bounds.centerWorldX,
+        zone.bounds.gateWorldX,
         1.5,
         zone.bounds.gateWorldZ,
         zone.config.zoneIndex === FRONTIER_AREA_COUNT ? 38 : 26
@@ -2170,7 +2459,7 @@ export class FrontierSystem {
     }
 
     this.redrawGateBadge(zone);
-    this.refreshActiveGateStates();
+    this.refreshActiveGateStates(immediate);
   }
 
   /** ゼロGCパーティクルプールから祝福バーストを発生 */
@@ -2201,36 +2490,26 @@ export class FrontierSystem {
   // 公開API（IslandWorld / main.ts / HudController / EraWarpScreen 統合用）
   // =========================================================================
 
-  /** 北進連絡街道および到達可能なフロンティア区画（エリア2..min(9, clearedZones+1)）内の歩行可能判定 */
+  /**
+   * 3×3グリッド上の到達可能エリア（1..min(9, clearedZones+1)）内の歩行可能判定。
+   * 隣接する解放済みセル同士は境界（±11.7m）で隙間なくシームレスに往来可能（ショートカット対応）。
+   */
   public isPointWalkable(wx: number, wz: number): boolean {
-    const area1 = this.zones[0];
-    const area1Cleared = area1 ? area1.cleared : false;
-
-    // 1. 拠点北端〜第1関所手前までの北進アプローチ街道（常に歩行可能；エリア1クリア後はそのままエリア2へシームレス通過）
-    const approachNorthLimit = area1Cleared ? this.gate1WorldZ - 1.6 : this.gate1WorldZ + 0.95;
-    if (Math.abs(wx) <= 2.45 && wz <= this.approachSouthZ + 0.55 && wz >= approachNorthLimit) {
-      return true;
-    }
-
-    // 2. 到達可能な北進フロンティア区画（エリア2..9）
-    for (let i = 1; i < this.zones.length; i++) {
+    for (let i = 0; i < this.zones.length; i++) {
       const zone = this.zones[i];
       if (!zone) continue;
       if (!this.isZoneAccessibleInternal(zone)) break;
 
       const b = zone.bounds;
-      const minX = (b.minGridX - 0.48) * TILE_SIZE;
-      const maxX = (b.maxGridX + 0.48) * TILE_SIZE;
-      const southZ = (b.maxGridZ + 0.55) * TILE_SIZE;
-      const northZ = zone.cleared
-        ? (b.minGridZ - 0.55) * TILE_SIZE
-        : b.gateWorldZ + 0.95;
-
-      if (wx >= minX && wx <= maxX && wz <= southZ && wz >= northZ) {
+      if (
+        wx >= b.minWorldX - WALKABLE_SEAM_EPS &&
+        wx <= b.maxWorldX + WALKABLE_SEAM_EPS &&
+        wz >= b.minWorldZ - WALKABLE_SEAM_EPS &&
+        wz <= b.maxWorldZ + WALKABLE_SEAM_EPS
+      ) {
         return true;
       }
     }
-
     return false;
   }
 
@@ -2238,13 +2517,13 @@ export class FrontierSystem {
   public getAreaSpawnWorldPos(areaIndex: number): { x: number; z: number } {
     const clamped = Math.max(1, Math.min(this.zones.length, Math.round(areaIndex)));
     if (clamped <= 1) {
-      return { x: 0, z: 0 };
+      return { x: 0, z: 2.4 };
     }
     const zone = this.zones[clamped - 1];
-    if (!zone) return { x: 0, z: 0 };
+    if (!zone) return { x: 0, z: 2.4 };
     return {
       x: zone.bounds.centerWorldX,
-      z: (zone.bounds.maxGridZ - 0.65) * TILE_SIZE,
+      z: zone.bounds.centerWorldZ,
     };
   }
 
@@ -2255,20 +2534,65 @@ export class FrontierSystem {
     return this.isZoneAccessibleInternal(zone);
   }
 
-  /** プレイヤー座標が属するエリア番号（1..9）を返す（エリア2..9以外はエリア1=拠点） */
+  /** プレイヤー座標が属する3×3セルのエリア番号（1..9）を返す */
   public getPlayerZoneIndex(px: number, pz: number): FrontierAreaIndex {
-    const halfW = (FRONTIER_ZONE_WIDTH_TILES * TILE_SIZE) * 0.5 + 1.0;
-    for (let i = 1; i < this.zones.length; i++) {
+    let bestArea: FrontierAreaIndex = 1;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < this.zones.length; i++) {
       const zone = this.zones[i];
       if (!zone) continue;
       const b = zone.bounds;
-      const southZ = (b.maxGridZ + 0.5) * TILE_SIZE;
-      const northZ = (b.minGridZ - 0.5) * TILE_SIZE;
-      if (Math.abs(px - b.centerWorldX) <= halfW && pz <= southZ && pz >= northZ) {
+      if (px >= b.minWorldX && px <= b.maxWorldX && pz >= b.minWorldZ && pz <= b.maxWorldZ) {
         return zone.config.zoneIndex;
       }
+      const dx = px - b.centerWorldX;
+      const dz = pz - b.centerWorldZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestArea = zone.config.zoneIndex;
+      }
     }
-    return 1;
+    return bestArea;
+  }
+
+  /** 到達可能エリア内で稼働中の ProcessorStation 一覧を返す（ゼロGC） */
+  public getActiveProcessors(): ProcessorStation[] {
+    return this.activeProcessorsScratch;
+  }
+
+  /** エリア内加工ステーションの加工速度倍率を更新（政策・スタッフバフ連携用） */
+  public setProcessSpeedMult(mult: number): void {
+    this.processSpeedMult = Math.max(0.2, mult);
+  }
+
+  /** セーブ保存用：全エリア加工ステーションの入出力スタック数を出力 */
+  public exportProcessorStates(): Record<string, { input: number; output: number; secondaryInput?: number }> {
+    const out: Record<string, { input: number; output: number; secondaryInput?: number }> = {};
+    for (const zone of this.zones) {
+      const st = zone.processorStation;
+      if (!st) continue;
+      out[st.config.id] = {
+        input: st.getInputCount(),
+        output: st.getOutputCount(),
+      };
+    }
+    return out;
+  }
+
+  /** セーブ復元用：全エリア加工ステーションの入出力スタック数を復元 */
+  public restoreProcessorStates(
+    states?: Record<string, { input: number; output: number; secondaryInput?: number }>
+  ): void {
+    if (!states) return;
+    for (const zone of this.zones) {
+      const st = zone.processorStation;
+      if (!st) continue;
+      const saved = states[st.config.id];
+      if (saved) {
+        st.restoreCounts(saved.input, saved.output, saved.secondaryInput ?? 0);
+      }
+    }
   }
 
   /** 指定半径内で最も近い到達可能エリアの村人NPCを検索 */
@@ -2308,7 +2632,6 @@ export class FrontierSystem {
     this.redrawGateBadge(zone);
     this.refreshActiveGateStates();
 
-    // コスト0の会話専用ステップだった場合はそのまま達成判定
     if (this.isZoneActiveForInvestment(zone) && this.isGateFullyPaid(zone)) {
       this.clearZone(zone, false);
     }
@@ -2320,7 +2643,7 @@ export class FrontierSystem {
     return this.zoneById.get(zoneId)?.talked ?? false;
   }
 
-  /** 現在のアクティブミッション誘導先（未会話なら村人、会話済みなら関所）のワールド座標を返す */
+  /** 現在のアクティブミッション誘導先（未会話なら村人、会話済みなら関所投資パッド）のワールド座標を返す */
   public getActiveMissionTargetWorldPos(): FrontierMissionTargetPos | null {
     const active = this.getActiveUnclearedZone();
     if (!active) return null;
@@ -2337,8 +2660,8 @@ export class FrontierSystem {
     }
 
     return {
-      x: active.bounds.centerWorldX,
-      z: active.bounds.gateWorldZ + GATE_PAD_LOCAL_Z,
+      x: active.gate.padWorldX,
+      z: active.gate.padWorldZ,
       kind: 'gate',
       label: active.config.name,
       zoneId: active.config.id,
@@ -2351,13 +2674,13 @@ export class FrontierSystem {
     const active = this.getActiveUnclearedZone();
     if (!active) return null;
     return {
-      x: active.bounds.centerWorldX,
-      z: active.bounds.gateWorldZ + GATE_PAD_LOCAL_Z,
+      x: active.gate.padWorldX,
+      z: active.gate.padWorldZ,
       zone: active.config,
     };
   }
 
-  /** 現在のフロンティア進行・全9エリア状況・アクティブ関所・バフ状態スナップショットを返す */
+  /** 現在のフロンティア進行・全9エリア状況（3×3座標付き）・アクティブ関所・バフ状態スナップショットを返す */
   public getStateSnapshot(playerPos?: THREE.Vector3): FrontierStateSnapshot {
     const px = playerPos ? playerPos.x : this.hasPlayerPos ? this.lastPlayerPos.x : 0;
     const pz = playerPos ? playerPos.z : this.hasPlayerPos ? this.lastPlayerPos.z : 0;
@@ -2376,8 +2699,8 @@ export class FrontierSystem {
     let activeGate: FrontierStateSnapshot['activeGate'] = null;
 
     if (active) {
-      const gx = active.bounds.centerWorldX;
-      const gz = active.bounds.gateWorldZ + GATE_PAD_LOCAL_Z;
+      const gx = active.gate.padWorldX;
+      const gz = active.gate.padWorldZ;
       nearestActiveGateDist = Math.hypot(px - gx, pz - gz);
 
       const requirements: FrontierRequirementSnapshot[] = [];
@@ -2438,8 +2761,11 @@ export class FrontierSystem {
       return {
         zoneId: z.config.id,
         zoneIndex: z.config.zoneIndex,
+        gridCol: z.config.gridCol,
+        gridRow: z.config.gridRow,
         name: z.config.name,
         subtitle: z.config.subtitle,
+        specialtySummary: z.config.specialtySummary,
         incidentTitle: z.config.incidentTitle,
         incidentSummary: z.config.incidentSummary,
         signatureResource: z.config.signatureResource,
@@ -2564,7 +2890,7 @@ export class FrontierSystem {
     }
     const last = this.zones[this.zones.length - 1];
     if (last) {
-      this.spawnBurst(last.bounds.centerWorldX, 1.8, last.bounds.gateWorldZ, 36);
+      this.spawnBurst(last.bounds.gateWorldX, 1.8, last.bounds.gateWorldZ, 36);
     }
   }
 
@@ -2597,7 +2923,7 @@ export class FrontierSystem {
     return null;
   }
 
-  /** 指定半径内で最も近い採取可能なフロンティア特産ノードを検索 */
+  /** 指定半径内で最も近い採取可能な特産ノードを検索（解放済みエリアのみ対象） */
   public findNearestHarvestableNode(
     px: number,
     pz: number,
@@ -2631,12 +2957,11 @@ export class FrontierSystem {
     return best;
   }
 
-  /** 指定ノードを採取し、ドロップ資材・個数・ワールド座標を返す */
+  /** 指定ノードを採取し、ドロップ資材・個数・ワールド座標を返す（解放済みエリアのみ許可） */
   public harvestNode(nodeId: string): FrontierHarvestResult | null {
     const node = this.nodeById.get(nodeId);
     if (!node || !node.ready) return null;
-    const zone = this.zoneById.get(node.zoneId);
-    if (!zone || !this.isZoneAccessibleInternal(zone)) return null;
+    if (!this.isAreaAccessible(node.zoneIndex)) return null;
 
     node.ready = false;
     node.cooldownSec = node.maxCooldownSec;
@@ -2683,15 +3008,14 @@ export class FrontierSystem {
     return null;
   }
 
-  /** フロンティア全体のワールド境界（カメラ俯瞰・デバッグ用） */
+  /** 3×3グリッド全体のワールド境界（±35.1m・カメラ俯瞰＆デバッグ用） */
   public getFrontierBounds(): { minX: number; maxX: number; minZ: number; maxZ: number } {
-    const area2 = this.zones[1]?.bounds ?? this.zones[0]!.bounds;
-    const last = this.zones[this.zones.length - 1]!.bounds;
+    const halfTotal = FRONTIER_CELL_WORLD_SIZE * 1.5;
     return {
-      minX: (area2.minGridX - 0.5) * TILE_SIZE,
-      maxX: (area2.maxGridX + 0.5) * TILE_SIZE,
-      minZ: (last.minGridZ - 0.5) * TILE_SIZE,
-      maxZ: this.approachSouthZ,
+      minX: -halfTotal,
+      maxX: halfTotal,
+      minZ: -halfTotal,
+      maxZ: halfTotal,
     };
   }
 
@@ -2809,12 +3133,10 @@ export class FrontierSystem {
             zone.remainingMaterials[mat.itemId] = Math.max(0, Math.min(mat.amount, Math.round(savedRem)));
           }
         }
-        // 万が一コスト0のまま未クリア扱いになっていた場合は整合性を保つ
         if (this.isGateFullyPaid(zone) && (zone.totalCurrencyCost > 0 || zone.requiredMaterials.length > 0)) {
           zone.remainingCurrency = Math.min(1, zone.totalCurrencyCost);
         }
 
-        // 到達可能エリア（例：エリア1クリア後のエリア2）は即座に明るくして霧を消す
         if (this.isZoneAccessibleInternal(zone) && zone.groundInstanceIndex >= 0) {
           zone.brightProgress = 1;
           zone.mistOpacity = 0;
@@ -2841,10 +3163,10 @@ export class FrontierSystem {
       }
     }
 
-    this.refreshActiveGateStates();
+    this.refreshActiveGateStates(true);
   }
 
-  /** 毎フレームの演出・アニメーション・リスポーン・バフタイマー更新（ゼロGC） */
+  /** 毎フレームの演出・アニメーション・加工ステーション・リスポーン・バフタイマー更新（ゼロGC） */
   public update(dt: number, elapsedSec: number, playerPos?: THREE.Vector3): void {
     if (playerPos) {
       this.lastPlayerPos.copy(playerPos);
@@ -2859,9 +3181,19 @@ export class FrontierSystem {
       }
     }
 
+    // 2. 到達済みエリア内 ProcessorStation 群の更新＆入出力スタック描画登録
+    this.itemPool.beginFrame();
+    for (let pi = 0; pi < this.activeProcessorsScratch.length; pi++) {
+      const station = this.activeProcessorsScratch[pi];
+      if (station) {
+        station.update(dt, elapsedSec, this.processSpeedMult, this.itemPool);
+      }
+    }
+    this.itemPool.endFrame();
+
     let groundColorDirty = false;
 
-    // 2. 全9エリアのゲート・封印・光柱・地面明転・ミスト・村人・ランドマーク・宝箱・採取ノード・祠の更新
+    // 3. 全9エリアのゲート・封印・光柱・地面明転・ミスト・村人・ランドマーク・宝箱・採取ノード・祠の更新
     for (let zi = 0; zi < this.zones.length; zi++) {
       const zone = this.zones[zi]!;
       const gate = zone.gate;
@@ -2964,7 +3296,7 @@ export class FrontierSystem {
         }
       }
 
-      // 単一特産リソース採取ノードの呼吸・リスポーン更新
+      // 単一特産リソース採取ノードの呼吸・イノシシ徘徊・リスポーン更新
       for (let ni = 0; ni < zone.nodes.length; ni++) {
         const node = zone.nodes[ni]!;
         if (!node.ready) {
@@ -2976,21 +3308,43 @@ export class FrontierSystem {
             node.ready = true;
             node.popScale = 0.05;
             node.cooldownFillMesh.visible = false;
+            node.worldX = node.homeX;
+            node.worldZ = node.homeZ;
+            node.group.position.set(node.homeX, 0, node.homeZ);
           }
         } else {
           if (node.popScale < 1) {
             node.popScale = Math.min(1, node.popScale + dt * 3.8);
           }
-          const bob = 1 + Math.sin(elapsedSec * 2.8 + node.phaseOffset) * 0.04;
-          node.visualGroup.scale.set(node.popScale * bob, node.popScale * bob, node.popScale * bob);
-          if (
-            node.def.kind === 'crystal_vein' ||
-            node.def.kind === 'relic_crate' ||
-            node.def.itemId === 'jade_magatama' ||
-            node.def.itemId === 'steam_gear' ||
-            node.def.itemId === 'quantum_core'
-          ) {
-            node.visualGroup.rotation.y += dt * 0.65;
+          if (node.isWanderingBoar) {
+            // イノシシが狩場内を元気にトコトコ徘徊＆上下跳ね
+            const t = elapsedSec * 1.15 + node.phaseOffset;
+            const ox = Math.cos(t) * 1.05;
+            const oz = Math.sin(t * 1.35) * 0.85;
+            const vx = -Math.sin(t) * 1.05;
+            const vz = Math.cos(t * 1.35) * 0.85 * 1.35;
+            node.worldX = node.homeX + ox;
+            node.worldZ = node.homeZ + oz;
+            node.group.position.set(node.worldX, 0, node.worldZ);
+            node.visualGroup.rotation.y = Math.atan2(-vz, vx);
+            node.visualGroup.position.y = Math.abs(Math.sin(elapsedSec * 7.5 + node.phaseOffset)) * 0.14;
+            node.visualGroup.scale.setScalar(node.popScale);
+          } else {
+            const bob = 1 + Math.sin(elapsedSec * 2.8 + node.phaseOffset) * 0.04;
+            node.visualGroup.scale.set(node.popScale * bob, node.popScale * bob, node.popScale * bob);
+            if (
+              node.def.kind === 'crystal_vein' ||
+              node.def.kind === 'relic_crate' ||
+              node.def.itemId === 'jade_magatama' ||
+              node.def.itemId === 'steam_gear' ||
+              node.def.itemId === 'quantum_core' ||
+              node.def.itemId === 'fish' ||
+              node.def.itemId === 'energy_cell'
+            ) {
+              node.visualGroup.rotation.y += dt * 0.72;
+            } else if (node.def.itemId === 'log' || node.def.kind === 'ancient_tree') {
+              node.visualGroup.rotation.z = Math.sin(elapsedSec * 1.8 + node.phaseOffset) * 0.035;
+            }
           }
           const rPulse = 1 + Math.sin(elapsedSec * 3.2 + node.phaseOffset) * 0.06;
           node.auraRingMesh.scale.set(rPulse, rPulse, 1);
@@ -3021,7 +3375,7 @@ export class FrontierSystem {
       this.groundInstMesh.instanceColor.needsUpdate = true;
     }
 
-    // 3. バーストパーティクル更新（ゼロGC・必要時のみGPU転送）
+    // 4. バーストパーティクル更新（ゼロGC・必要時のみGPU転送）
     if (this.burstDirty) {
       let anyParticleActive = false;
       for (let i = 0; i < this.burstPool.length; i++) {
@@ -3048,8 +3402,15 @@ export class FrontierSystem {
     }
   }
 
-  /** 時代進化時・破棄時に全GPUリソースを100%解放する */
+  /** 時代進化時・破棄時に全GPUリソース（加工ステーション＆アイテムプール含む）を100%解放する */
   public dispose(): void {
+    for (const zone of this.zones) {
+      zone.processorStation?.dispose();
+      zone.processorStation = null;
+    }
+    this.activeProcessorsScratch.length = 0;
+    this.itemPool.dispose();
+
     for (const im of this.ownedInstancedMeshes) {
       im.dispose();
     }
@@ -3075,6 +3436,7 @@ export class FrontierSystem {
     this.zones.length = 0;
     this.zoneById.clear();
     this.nodeById.clear();
+    this.shortcutFences.length = 0;
     this.burstPool.length = 0;
     this.activeBuff = null;
     this.rootGroup.clear();
